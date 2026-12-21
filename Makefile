@@ -56,7 +56,7 @@ KERNEL_ELF := $(BUILD_DIR)/kernel.elf
 KERNEL_RAW := $(BUILD_DIR)/kernel_raw.bin
 KERNEL_BIN := $(BUILD_DIR)/kernel.bin
 
-.PHONY: all clean run run-headless check-clean test-fat32
+.PHONY: all clean run run-headless check-clean test-fat32 test-faults
 
 all: $(IMAGE)
 
@@ -219,3 +219,7 @@ test-fat32:
 	python3 tools/mkfat32.py $(BUILD_DIR)/hosttest/fat.img 34 --fragment FATTEST.TXT=$(BUILD_DIR)/hosttest/FATTEST.TXT BIG.TXT=$(BUILD_DIR)/hosttest/BIG.TXT DOCS/NOTES.TXT=$(BUILD_DIR)/hosttest/FATTEST.TXT
 	g++ -std=c++17 -fno-exceptions -fno-rtti -I $(KERNEL_DIR) -o $(BUILD_DIR)/hosttest/fat32_test tests/fat32_host_test.cpp $(KERNEL_DIR)/fat32.cpp
 	$(BUILD_DIR)/hosttest/fat32_test $(BUILD_DIR)/hosttest/fat.img
+
+# Boots QEMU with faulting ring 3 programs (needs qemu and python3).
+test-faults:
+	python3 tests/ring3_fault_test.py CXX="$(CXX)" LD="$(LD)" OBJCOPY="$(OBJCOPY)"

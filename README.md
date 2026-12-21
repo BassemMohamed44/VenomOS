@@ -86,7 +86,7 @@ Everything boots directly from BIOS.
 - Ring 3 user mode with a TSS and a per-task kernel stack (`RSP0`)
 - `int 0x80` system call interface (`exit`, `write`, `sleep`)
 - Validated user-pointer access (`usercopy`) so user code cannot trick the kernel into reading arbitrary memory
-- Ring 3 faults (`#GP`, page faults, stack overflow into a guard page) terminate only the offending process
+- Ring 3 faults (`#GP`, page faults, invalid opcode, divide error, debug traps, stack overflow into a guard page) terminate only the offending process
 
 **Storage and executables**
 

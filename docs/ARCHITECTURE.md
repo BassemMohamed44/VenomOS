@@ -49,7 +49,7 @@ The disk image is `stage1` (512 bytes) + `stage2` (exactly 3072 bytes) + the ker
 - 256 IDT gates, all pointing at assembly stubs (`interrupts.asm`) that build an `InterruptFrame` and call `interrupt_dispatch()`.
 - The 8259 PIC is remapped to vectors 32-47. Only IRQ0 (timer) and IRQ1 (keyboard) are unmasked. The timer runs at the default PIT rate (about 18.2 ticks per second) and drives the scheduler. The ATA driver is polled and uses no IRQ.
 - Vector `0x80` is a DPL 3 gate used for system calls.
-- A `#GP` or page fault raised from ring 3 is reported, and the offending task is terminated with exit code `-1`. A page fault on a registered stack guard page is reported as a stack overflow. Any other CPU exception halts the machine.
+- A `#GP` or page fault raised from ring 3 is reported, and the offending task is terminated with exit code `-1`. A page fault on a registered stack guard page is reported as a stack overflow. Any other CPU exception raised from ring 3 also terminates only that task. NMI, double fault, machine check and every exception raised in ring 0 halt the machine.
 
 ## 3. Memory
 

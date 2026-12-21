@@ -25,8 +25,11 @@ constexpr uint8_t PIC_ICW4_8086 = 0x01;
 constexpr uint8_t IRQ_BASE = 32;
 constexpr uint16_t KERNEL_CODE_SELECTOR = 0x18;
 
+constexpr uint64_t VECTOR_NMI = 2;
+constexpr uint64_t VECTOR_DOUBLE_FAULT = 8;
 constexpr uint64_t VECTOR_GENERAL_PROTECTION_FAULT = 13;
 constexpr uint64_t VECTOR_PAGE_FAULT = 14;
+constexpr uint64_t VECTOR_MACHINE_CHECK = 18;
 constexpr uint64_t VECTOR_SYSCALL = 0x80;
 
 constexpr uint64_t SYS_EXIT  = 0;
@@ -162,6 +165,35 @@ void print_hex(uint64_t value) {
     for (;;) {
         asm volatile("cli; hlt");
     }
+}
+
+// Any other exception the ring 3 program caused: report it and end only that task.
+[[noreturn]] void report_ring3_exception_and_halt(const interrupts::InterruptFrame* frame) {
+    vga::set_color(vga::Color::LightRed, vga::Color::Black);
+    vga::print("\n\nRing 3 CPU exception 0x");
+    print_hex(frame->vector);
+    vga::print(" at RIP 0x");
+    print_hex(frame->rip);
+    vga::print(".\n");
+
+    vga::set_color(vga::Color::Yellow, vga::Color::Black);
+    vga::print("Terminating the faulting task and returning control to the scheduler...\n");
+    vga::set_color(vga::Color::White, vga::Color::Black);
+
+    task::exit_current(-1);
+
+    for (;;) {
+        asm volatile("cli; hlt");
+    }
+}
+
+// NMI, double fault and machine check report a broken machine or kernel, not a
+// bad instruction in the program, so they still halt even if they hit ring 3.
+bool is_recoverable_user_exception(const interrupts::InterruptFrame* frame) {
+    return (frame->cs & 0x3) == 3 &&
+           frame->vector != VECTOR_NMI &&
+           frame->vector != VECTOR_DOUBLE_FAULT &&
+           frame->vector != VECTOR_MACHINE_CHECK;
 }
 
 constexpr uint64_t SYS_ERROR = static_cast<uint64_t>(-1);
@@ -360,6 +392,9 @@ extern "C" void interrupt_dispatch(InterruptFrame* frame) {
         }
         if (frame->vector == VECTOR_PAGE_FAULT && (frame->cs & 0x3) == 3) {
             report_ring3_page_fault_and_halt(frame);
+        }
+        if (is_recoverable_user_exception(frame)) {
+            report_ring3_exception_and_halt(frame);
         }
         halt_after_exception(frame->vector, frame->error_code);
     }

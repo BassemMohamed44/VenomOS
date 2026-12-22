@@ -1,1 +1,1 @@
-0Allo from a FAT32 volume!
+Hello from a FAT32 volume!

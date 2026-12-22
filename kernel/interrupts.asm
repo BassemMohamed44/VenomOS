@@ -29,6 +29,9 @@ isr_stub_%1:
 %endrep
 
 isr_common:
+    ; The C++ ABI requires DF=0, and the interrupted code may have set it.
+    ; iretq restores the interrupted RFLAGS, so this does not affect it.
+    cld
     push rax
     push rbx
     push rcx

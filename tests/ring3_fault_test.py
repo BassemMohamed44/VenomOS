@@ -67,10 +67,9 @@ def run_case(name, code, expected, work):
                            capture_output=True, text=True)
     if built.returncode != 0:
         return False, built.stderr
-    # cache=unsafe: keeps slow host flushes from tripping the ATA driver's timeout.
     qemu = subprocess.Popen(
         ["qemu-system-x86_64",
-         "-drive", "format=raw,file=build/venomos.img,if=ide,cache=unsafe",
+         "-drive", "format=raw,file=build/venomos.img,if=ide",
          "-display", "none", "-serial", "none", "-monitor", "stdio", "-no-reboot"],
         cwd=tree, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
     try:

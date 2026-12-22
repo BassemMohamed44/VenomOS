@@ -1,0 +1,5 @@
+# Payload / tooling files whose exact bytes are copied into build images.
+# These must always be checked out with LF, independent of the local
+# core.autocrlf setting (a stray CR breaks fat32::self_test()).
+tools/fatroot/* text eol=lf
+tools/mkfat32.py text eol=lf

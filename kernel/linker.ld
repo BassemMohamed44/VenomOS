@@ -50,11 +50,15 @@ SECTIONS
         *(.data.*)
     }
 
+    kernel_bss_start = .;
+
     .bss : {
         *(COMMON)
         *(.bss)
         *(.bss.*)
     }
+
+    kernel_bss_end = .;
 
     /* Marks the first free byte after the kernel image - Phase 4's
        physical memory manager and heap will start allocating from here. */

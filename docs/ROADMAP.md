@@ -13,9 +13,9 @@ The status below reflects the code in the repository. Architecture details are i
 - Kernel heap (`kmalloc` / `kfree`, split / merge, corruption detection)
 - Preemptive round-robin scheduler and multitasking
 - Process lifecycle: PID, parent / child, 7-state machine, exit codes, zombie reaping, sleep, idle task
-- Kernel synchronization primitives: FIFO recursive `sync::Mutex` with dead-owner hand-off, counting `sync::Semaphore`, try-lock/try-take and timed waits, with a boot / shell self-test (`sync`)
-- Ring 3 synchronization syscalls (`sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`): 16-object global pool, 8 handles per process, handle inheritance through `spawn`, reference-counted close and exit cleanup
-- Ring 3 user mode, TSS with per-task kernel stack, `int 0x80` syscalls (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`)
+- Kernel synchronization primitives: FIFO recursive `sync::Mutex` with dead-owner hand-off, counting `sync::Semaphore`, `sync::Condvar` (timed wait, signal, broadcast), try-lock/try-take and timed waits, with a boot / shell self-test (`sync`)
+- Ring 3 synchronization syscalls (`sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`): 16-object global pool, 8 handles per process, handle inheritance through `spawn`, reference-counted close and exit cleanup
+- Ring 3 user mode, TSS with per-task kernel stack, `int 0x80` syscalls (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`)
 - Blocking console input (`SYS_READ` on fd 0 waits for a key; the shell does not steal keys) and per-process read-only file descriptors (`SYS_OPEN` / `SYS_READ` / `SYS_CLOSE`)
 - `W^X` memory protection: NX on user data/stack and the kernel heap, kernel image split into R+X / R / RW+NX pages, `CR0.WP`
 - System V `argc`/`argv`/`envp` entry stack for ELF processes (`run <file> [args...]`)
@@ -42,7 +42,7 @@ The status below reflects the code in the repository. Architecture details are i
 **Processes and syscalls**
 
 - Priorities or a smarter scheduler
-- Condition variables / read-write locks on top of the existing sync handle layer
+- Read-write locks on top of the existing sync handle layer
 
 **Executables**
 

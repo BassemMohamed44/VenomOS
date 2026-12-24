@@ -300,10 +300,8 @@ INJECTED = """
     mov rax, 0
     int 0x80
 
-; The VenomFS boot self-test deliberately reuses sectors 10 and 20 of a
-; fragmented 1 KiB test file, which overwrites one sector of hello.elf; keep
-; these strings in .rodata (past that sector) so the injected program prints
-; intact messages.
+; Keep the injected strings in .rodata so they never share a sector with
+; injected code that the filesystem self-test may exercise.
 section .rodata
 .sa_path: db "hello.elf", 0
 .sa_arg_m: db "m", 0

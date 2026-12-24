@@ -15,18 +15,23 @@ struct WaitNode {
 };
 
 constexpr int MAX_TRACKED = 32;
+enum TrackedKind : uint8_t {
+    TRACKED_MUTEX = 1,
+    TRACKED_SEMAPHORE = 2,
+    TRACKED_CONDVAR = 3,
+};
 struct Tracked {
     void* obj;
-    bool is_mutex;
+    uint8_t kind;
 };
 Tracked tracked[MAX_TRACKED] = {};
 int tracked_count = 0;
 
-void track(void* obj, bool is_mutex) {
+void track(void* obj, uint8_t kind) {
     uint64_t f = task::irq_save();
     if (tracked_count < MAX_TRACKED) {
         tracked[tracked_count].obj = obj;
-        tracked[tracked_count].is_mutex = is_mutex;
+        tracked[tracked_count].kind = kind;
         ++tracked_count;
     }
     task::irq_restore(f);
@@ -113,7 +118,7 @@ void drop_pid(void** head, int* count, task::Pid pid) {
 }  // namespace
 
 Mutex::Mutex() : owner(task::NO_PID), depth(0), waiters(nullptr), waiting(0) {
-    track(this, true);
+    track(this, TRACKED_MUTEX);
 }
 
 Mutex::~Mutex() {
@@ -292,7 +297,7 @@ bool Mutex::lock_timeout(uint64_t timeout_ticks) {
 }
 
 Semaphore::Semaphore(int initial) : count(initial), waiting(nullptr), waiters(0) {
-    track(this, false);
+    track(this, TRACKED_SEMAPHORE);
 }
 
 Semaphore::~Semaphore() {
@@ -412,12 +417,93 @@ bool Semaphore::take_timeout(uint64_t timeout_ticks) {
     }
 }
 
+Condvar::Condvar() : waiters(nullptr), waiting(0) {
+    track(this, TRACKED_CONDVAR);
+}
+
+Condvar::~Condvar() {
+    untrack(this);
+}
+
+bool Condvar::wait(Mutex& mutex, uint64_t timeout_ticks) {
+    task::Task* self = task::current();
+    if (self == nullptr) return false;
+
+    uint64_t flags = task::irq_save();
+    if (mutex.owner != self->pid || mutex.depth <= 0) {
+        task::irq_restore(flags);
+        return false;
+    }
+
+    WaitNode* node = alloc_node(self->pid);
+    if (node == nullptr) {
+        task::irq_restore(flags);
+        return false;
+    }
+    append_node(&waiters, &waiting, node);
+
+    const bool infinite = (timeout_ticks == ~0ull);
+    const uint64_t deadline = infinite ? 0 : interrupts::ticks() + timeout_ticks;
+    const int saved_depth = mutex.depth;
+    for (int i = 0; i < saved_depth; ++i) mutex.unlock();
+
+    bool woken = false;
+    for (;;) {
+        if (node->granted) {
+            woken = true;
+            break;
+        }
+        if (!infinite && interrupts::ticks() >= deadline) {
+            remove_node(&waiters, &waiting, node);
+            break;
+        }
+        if (!infinite) self->wait_deadline = deadline;
+        self->state = task::State::Blocked;
+        task::irq_restore(flags);
+        scheduler::reschedule();
+        flags = task::irq_save();
+    }
+
+    self->wait_deadline = 0;
+    heap::kfree(node);
+    task::irq_restore(flags);
+
+    for (int i = 0; i < saved_depth; ++i) mutex.lock();
+    return woken;
+}
+
+void Condvar::signal() {
+    uint64_t flags = task::irq_save();
+    WaitNode* node = pop_oldest(&waiters, &waiting);
+    if (node != nullptr) {
+        node->granted = true;
+        task::irq_restore(flags);
+        task::unblock(node->pid);
+        return;
+    }
+    task::irq_restore(flags);
+}
+
+void Condvar::broadcast() {
+    for (;;) {
+        uint64_t flags = task::irq_save();
+        WaitNode* node = pop_oldest(&waiters, &waiting);
+        if (node == nullptr) {
+            task::irq_restore(flags);
+            return;
+        }
+        node->granted = true;
+        task::irq_restore(flags);
+        task::unblock(node->pid);
+    }
+}
+
 void task_exited(task::Task* dead) {
     if (dead == nullptr) return;
     const task::Pid pid = dead->pid;
 
     for (int i = 0; i < tracked_count; ++i) {
-        if (tracked[i].is_mutex) {
+        if (tracked[i].kind == TRACKED_MUTEX) {
             Mutex* m = static_cast<Mutex*>(tracked[i].obj);
             drop_pid(&m->waiters, &m->waiting, pid);
             if (m->owner == pid) {
@@ -432,9 +518,12 @@ void task_exited(task::Task* dead) {
                     m->depth = 0;
                 }
             }
-        } else {
+        } else if (tracked[i].kind == TRACKED_SEMAPHORE) {
             Semaphore* s = static_cast<Semaphore*>(tracked[i].obj);
             drop_pid(&s->waiting, &s->waiters, pid);
+        } else if (tracked[i].kind == TRACKED_CONDVAR) {
+            Condvar* c = static_cast<Condvar*>(tracked[i].obj);
+            drop_pid(&c->waiters, &c->waiting, pid);
         }
     }
 }
@@ -506,6 +595,29 @@ void timed_sem_worker() {
 
 void try_sem_worker() {
     g_timeout_result = g_timeout_sem->try_take() ? 1 : 2;
+    task::exit_current(0);
+}
+
+Condvar* g_cv_cond = nullptr;
+Mutex* g_cv_mutex = nullptr;
+volatile uint64_t g_cv_timeout = ~0ull;
+volatile int g_cv_result = 0;
+volatile int g_cv_depth_ok = 0;
+volatile int g_cv_woken = 0;
+
+void condvar_worker() {
+    g_cv_mutex->lock();
+    g_cv_mutex->lock();
+    const bool woken = g_cv_cond->wait(*g_cv_mutex, g_cv_timeout);
+    const task::Task* self = task::current();
+    if (!(self != nullptr && g_cv_mutex->owner == self->pid &&
+          g_cv_mutex->depth == 2)) {
+        g_cv_depth_ok = 0;
+    }
+    g_cv_result = woken ? 1 : 2;
+    if (woken) ++g_cv_woken;
+    g_cv_mutex->unlock();
+    g_cv_mutex->unlock();
     task::exit_current(0);
 }
 
@@ -757,7 +869,54 @@ bool self_test() {
         if (s.count != 0 || s.waiters != 0) return false;
     }
 
-    // (i) waiter/free nodes and child stacks all returned to the heap.
+    // (i) condition variable: timed wait, signal, broadcast, recursive depth.
+    {
+        Mutex m;
+        Condvar cv;
+        g_cv_mutex = &m;
+        g_cv_cond = &cv;
+
+        g_cv_timeout = 8;
+        g_cv_result = 0;
+        g_cv_depth_ok = 1;
+        g_cv_woken = 0;
+        task::Pid pid = task::NO_PID;
+        if (!spawn(&condvar_worker, "sync-cv", &pid)) return false;
+        if (!await_state(pid, task::State::Blocked, 100)) return false;
+        if (cv.waiting != 1 || m.owner != task::NO_PID || m.depth != 0) return false;
+        if (!await_int(&g_cv_result, 2, 200)) return false;
+        if (!reap(pid)) return false;
+        if (!g_cv_depth_ok || g_cv_woken != 0 || m.owner != task::NO_PID || cv.waiting != 0) return false;
+
+        g_cv_timeout = ~0ull;
+        g_cv_result = 0;
+        g_cv_depth_ok = 1;
+        g_cv_woken = 0;
+        pid = task::NO_PID;
+        if (!spawn(&condvar_worker, "sync-cv", &pid)) return false;
+        if (!await_state(pid, task::State::Blocked, 100)) return false;
+        if (cv.waiting != 1 || m.owner != task::NO_PID) return false;
+        cv.signal();
+        if (!await_int(&g_cv_result, 1, 100)) return false;
+        if (!reap(pid)) return false;
+        if (!g_cv_depth_ok || g_cv_woken != 1 || m.owner != task::NO_PID || cv.waiting != 0) return false;
+
+        g_cv_result = 0;
+        g_cv_depth_ok = 1;
+        g_cv_woken = 0;
+        task::Pid p1 = task::NO_PID, p2 = task::NO_PID;
+        if (!spawn(&condvar_worker, "sync-cv", &p1)) return false;
+        if (!spawn(&condvar_worker, "sync-cv", &p2)) return false;
+        if (!await_state(p1, task::State::Blocked, 100)) return false;
+        if (!await_state(p2, task::State::Blocked, 100)) return false;
+        if (cv.waiting != 2 || m.owner != task::NO_PID) return false;
+        cv.broadcast();
+        if (!reap(p1) || !reap(p2)) return false;
+        if (!g_cv_depth_ok || g_cv_woken != 2 || g_cv_result != 1 ||
+            m.owner != task::NO_PID || cv.waiting != 0) return false;
+    }
+
+    // (j) waiter/free nodes and child stacks all returned to the heap.
     if (!settle_heap(heap_before)) return false;
 
     return true;

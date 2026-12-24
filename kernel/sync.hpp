@@ -45,6 +45,22 @@ struct Semaphore {
     bool take_timeout(uint64_t timeout_ticks);
 };
 
+// Kernel condition variable: FIFO waiter queue. wait() requires the caller
+// to own `mutex`, releases every recursion level, blocks until signalled or
+// timed out, then reacquires the same recursion depth before returning.
+// timeout_ticks: ~0ull waits forever, 0 times out immediately, otherwise
+// waits that many timer ticks. Returns true if signalled, false on timeout.
+struct Condvar {
+    void* waiters;        // FIFO head (WaitNode*, nullptr when empty)
+    int   waiting;        // queued nodes
+
+    Condvar();
+    ~Condvar();
+    bool wait(Mutex& mutex, uint64_t timeout_ticks);
+    void signal();
+    void broadcast();
+};
+
 // Hook called from task::exit_current() with interrupts disabled, after
 // the dying task became Zombie/Dead and before the final reschedule:
 // hands over mutexes owned by `dead` and drops its stale waiter nodes.
@@ -52,7 +68,8 @@ void task_exited(task::Task* dead);
 
 // Boot / shell self-test: contended mutex counter, FIFO hand-off order,
 // recursive depth, zero-count semaphore hand-off, dead-owner hand-off,
-// and a heap-leak check. Returns true on PASS.
+// try/timed waits, condition variable wait/signal/broadcast, and a
+// heap-leak check. Returns true on PASS.
 bool self_test();
 
 }

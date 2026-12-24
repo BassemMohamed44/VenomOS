@@ -14,6 +14,7 @@ constexpr uint32_t EMPTY_REF = 0xFFFFFFFFu;
 
 constexpr uint64_t TYPE_MUTEX = 1;
 constexpr uint64_t TYPE_SEMAPHORE = 2;
+constexpr uint64_t TYPE_CONDVAR = 3;
 
 // Timeout values accepted by lock() and take(): 0 tries immediately,
 // ~0ull blocks until acquired, anything else waits that many timer ticks.
@@ -39,6 +40,14 @@ int64_t unlock(task::Task* owner, uint64_t handle);
 // release() returns 0 or -1.
 int64_t take(task::Task* owner, uint64_t handle, uint64_t timeout_ticks);
 int64_t release(task::Task* owner, uint64_t handle);
+
+// Wait on a condition variable while the caller owns the mutex: returns 1
+// signalled, 0 timed out, -1 error (bad handles or caller does not own it).
+// signal()/broadcast() return 0 or -1.
+int64_t wait(task::Task* owner, uint64_t cond_handle, uint64_t mutex_handle,
+             uint64_t timeout_ticks);
+int64_t signal(task::Task* owner, uint64_t handle);
+int64_t broadcast(task::Task* owner, uint64_t handle);
 
 // Closes the caller's handle slot; destroys the object when the last
 // reference is gone. Returns 0 or -1.

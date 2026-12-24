@@ -21,7 +21,8 @@ parent/child, real state machine, exit codes), Phase C (ring 3
 `spawn` with arguments/environment + `waitpid`), Phase D (kernel
 synchronization primitives: `sync::Mutex` / `sync::Semaphore`), Phase E
 (blocking console input and per-process read-only file descriptors), Phase F
-(synchronization try-lock/timed waits and ring 3 sync handle syscalls),
+(synchronization try-lock/timed waits and ring 3 sync handle syscalls), Phase G
+(condition variables: kernel `sync::Condvar` and ring 3 `sync_wait`/`sync_signal`/`sync_broadcast`),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -741,7 +742,10 @@ Implemented as two sub-stages so each piece was verified on its own.
   fragmented test file into blocks 10 and 20, which overlaps one sector of
   the larger `hello.elf` once the injected `.text` passes file offset
   `0x1400`; keeping the printed strings in `.rodata` avoids relying on
-  that sector without changing the filesystem code.
+  that sector without changing the filesystem code. **Superseded in Phase
+  G.1:** the VenomFS self-test now picks two free non-adjacent blocks from
+  the real allocation bitmap instead of hard-coding blocks 10 and 20, so it
+  no longer overwrites existing files; the test strings remain in `.rodata`.
 - `task.cpp`, `interrupts.cpp`, `sync.cpp`, `fd.cpp`, `fs.cpp` and
   `syncobj.cpp` are compiled with `-Os` to stay inside the 112 KiB kernel
   budget. The repository build's raw kernel is 110,744 of 114,688 bytes.
@@ -752,6 +756,70 @@ existing `tests/ring3_fd_test.py`, `tests/ring3_input_test.py`,
 `tests/ring3_sync_test.py`, `tests/ring3_spawn_test.py` and
 `tests/ring3_fault_test.py` (7/7 cases) were rerun as regressions and all
 passed.
+
+## Phase G — Condition Variables
+
+Implemented as two sub-stages and verified in QEMU.
+
+### Phase G.1 — Kernel `sync::Condvar` and filesystem self-test fix
+
+- `sync::Condvar` added in `kernel/sync.hpp` / `kernel/sync.cpp`: FIFO waiter
+  queue. `wait(mutex, timeout_ticks)` requires the caller to own `mutex`,
+  enqueues the waiter before releasing every recursion level, blocks with
+  `wait_deadline` (timed waits), then reacquires the saved recursion depth;
+  it returns `true` when signalled and `false` on timeout. `timeout_ticks`
+  `~0ull` waits forever, `0` times out immediately, otherwise waits that many
+  ticks. `signal()` wakes the oldest live waiter; `broadcast()` wakes all.
+- The tracked-primitive registry now records a `TrackedKind` (`MUTEX`,
+  `SEMAPHORE`, `CONDVAR`); `task_exited()` also drops stale condvar waiter
+  nodes of a dying task.
+- `sync::self_test()` gained section (i): condition variable timed wait
+  (mutex released while blocked, depth 2 restored), signal, broadcast of two
+  waiters, and the heap check moved to (j). Passed at boot and in QEMU.
+- **Filesystem self-test bug fix** (`kernel/fs.cpp`): the fragmented-write
+  self-test used to clear the free bitmap and hard-code blocks 10 and 20,
+  which could overwrite a real file (for example one sector of an injected
+  `hello.elf`). It now scans the real `bitmap_backup` and chooses two free,
+  non-adjacent blocks, then restores and rebuilds the bitmap as before.
+
+### Phase G.2 — Ring 3 condvar handles and syscalls
+
+- `kernel/syncobj.*`: `TYPE_CONDVAR = 3`; placement-new/destroy of
+  `sync::Condvar` in the existing 16-object slot pool. New API:
+  `wait(owner, cond_handle, mutex_handle, timeout_ticks)` (validates both
+  handles and their types, requires the caller to own the mutex, returns
+  `1` signalled / `0` timeout / `-1` error), `signal(owner, handle)` and
+  `broadcast(owner, handle)` (`0` / `-1`).
+- Three syscalls added in `kernel/interrupts.cpp`: `SYS_SYNC_WAIT` (19:
+  `rdi` condvar handle, `rsi` mutex handle, `rdx` timeout), `SYS_SYNC_SIGNAL`
+  (20: `rdi` handle), `SYS_SYNC_BROADCAST` (21: `rdi` handle). The boot
+  syscall self-test adds rejected unknown condvar handles, a condvar passed
+  as the wait mutex, and a creation/signal/broadcast/close round-trip.
+- New `tests/ring3_condvar_test.py` injects a parent/child program:
+  - parent creates mutex 0, condvar 1, ready semaphore 2;
+  - rejects bad handles, wrong object types, and `wait` without owning the
+    mutex;
+  - waits 4 ticks while holding the mutex at depth 2, confirms timeout `0`
+    and that exactly two unlocks succeed (depth restored), and confirms a
+    zero timeout returns `0`;
+  - holds mutex 0, spawns child `c`, waits until signalled; child locks the
+    mutex, signals the condvar while holding it, unlocks and exits 42; parent
+    checks one unlock succeeds and reaps 42;
+  - spawns two children `b` that lock the mutex, release ready, then wait
+    forever on the condvar; after taking ready twice the parent locks the
+    mutex (guaranteeing both children are queued), broadcasts, unlocks, and
+    reaps both with exit code 42;
+  - closes all handles and checks double-close and out-of-range close fail,
+    printing `CONDVARPASS`.
+- The test passed in QEMU (`CONDVARPASS`).
+
+### Verified end-to-end
+`tests/ring3_condvar_test.py` passed with `CONDVARPASS`; regression runs
+`tests/ring3_sync_api_test.py`, `tests/ring3_fd_test.py`,
+`tests/ring3_input_test.py`, `tests/ring3_sync_test.py` (rerun once after a
+dropped synthetic keystroke), `tests/ring3_spawn_test.py` and
+`tests/ring3_fault_test.py` (7/7) all passed. Raw kernel is 110,744 of
+114,688 bytes (`.text` ends at 0x113a77 before `.rodata` at 0x114000).
 
 ## Folder structure
 ```
@@ -914,8 +982,8 @@ shell task itself to sleep for real, ~18 ticks/second), **`sync`**
 ## Next phase ideas (not started)
 Dynamic linking/PIE support, a host-side tool for putting
 programs on the disk image, or growing VenomFS toward directories and
-chained allocation beyond 4 extents per file; condition variables or
-read/write locks on top of the sync handle layer.
+chained allocation beyond 4 extents per file; read/write locks on top of
+the sync handle layer.
 
 NX enforcement and syscall pointer validation, which earlier versions
 of this list named, are done. See [ROADMAP.md](ROADMAP.md) for the

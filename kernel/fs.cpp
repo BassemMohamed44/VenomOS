@@ -539,31 +539,53 @@ bool self_test() {
         uint8_t bitmap_backup[sizeof(bitmap)];
         for (size_t i = 0; i < sizeof(bitmap); ++i) bitmap_backup[i] = bitmap[i];
 
-        for (size_t i = 0; i < sizeof(bitmap); ++i) bitmap[i] = 0xFF;
-        bit_clear(10);
-        bit_clear(20);
-
-        uint8_t data[1024];
-        for (size_t i = 0; i < sizeof(data); ++i) data[i] = static_cast<uint8_t>(0x77);
-
-        bool frag_write_ok = write(name_frag, data, sizeof(data));
-        FileEntry* frag_entry = find(name_frag);
-
-        if (!frag_write_ok || frag_entry == nullptr) {
-            ok = false;
-        } else {
-            if (frag_entry->extent_count != 2) ok = false;
-
-            uint8_t readback[1024] = {};
-            size_t bytes_read = 0;
-            if (!read(name_frag, readback, sizeof(readback), &bytes_read)) ok = false;
-            if (bytes_read != sizeof(data)) ok = false;
-            for (size_t i = 0; i < sizeof(data) && ok; ++i) {
-                if (readback[i] != data[i]) ok = false;
+        // Pick two free, non-adjacent blocks from the real allocation map so
+        // the forced fragmented write never overwrites an existing file.
+        uint32_t free_a = 0;
+        uint32_t free_b = 0;
+        bool have_a = false;
+        bool have_b = false;
+        for (uint32_t block = 0; block < TOTAL_DATA_BLOCKS; ++block) {
+            if ((bitmap_backup[block / 8] >> (block % 8)) & 1u) continue;
+            if (!have_a) {
+                free_a = block;
+                have_a = true;
+            } else if (block > free_a + 1) {
+                free_b = block;
+                have_b = true;
+                break;
             }
         }
 
-        if (exists(name_frag)) remove(name_frag);
+        if (!have_b) {
+            ok = false;
+        } else {
+            for (size_t i = 0; i < sizeof(bitmap); ++i) bitmap[i] = 0xFF;
+            bit_clear(free_a);
+            bit_clear(free_b);
+
+            uint8_t data[1024];
+            for (size_t i = 0; i < sizeof(data); ++i) data[i] = static_cast<uint8_t>(0x77);
+
+            bool frag_write_ok = write(name_frag, data, sizeof(data));
+            FileEntry* frag_entry = find(name_frag);
+
+            if (!frag_write_ok || frag_entry == nullptr) {
+                ok = false;
+            } else {
+                if (frag_entry->extent_count != 2) ok = false;
+
+                uint8_t readback[1024] = {};
+                size_t bytes_read = 0;
+                if (!read(name_frag, readback, sizeof(readback), &bytes_read)) ok = false;
+                if (bytes_read != sizeof(data)) ok = false;
+                for (size_t i = 0; i < sizeof(data) && ok; ++i) {
+                    if (readback[i] != data[i]) ok = false;
+                }
+            }
+
+            if (exists(name_frag)) remove(name_frag);
+        }
 
         for (size_t i = 0; i < sizeof(bitmap); ++i) bitmap[i] = bitmap_backup[i];
         rebuild_bitmap_from_file_table();

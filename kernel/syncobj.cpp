@@ -22,6 +22,7 @@ struct Slot {
 
 static_assert(sizeof(sync::Mutex) <= sizeof(Slot::storage), "Mutex no longer fits in sync slot storage");
 static_assert(sizeof(sync::Semaphore) <= sizeof(Slot::storage), "Semaphore no longer fits in sync slot storage");
+static_assert(sizeof(sync::Condvar) <= sizeof(Slot::storage), "Condvar no longer fits in sync slot storage");
 
 Slot slots[MAX_OBJECTS] = {};
 
@@ -30,6 +31,8 @@ void destroy_slot(Slot& slot) {
         reinterpret_cast<sync::Mutex*>(slot.storage)->~Mutex();
     } else if (slot.kind == TYPE_SEMAPHORE) {
         reinterpret_cast<sync::Semaphore*>(slot.storage)->~Semaphore();
+    } else if (slot.kind == TYPE_CONDVAR) {
+        reinterpret_cast<sync::Condvar*>(slot.storage)->~Condvar();
     }
     slot.used = 0;
     slot.refs = 0;
@@ -72,7 +75,7 @@ void inherit(task::Task* parent, task::Task* child) {
 
 int64_t create(task::Task* owner, uint64_t type, uint64_t initial) {
     if (owner == nullptr) return -1;
-    if (type != TYPE_MUTEX && type != TYPE_SEMAPHORE) return -1;
+    if (type != TYPE_MUTEX && type != TYPE_SEMAPHORE && type != TYPE_CONDVAR) return -1;
     if (type == TYPE_SEMAPHORE && initial > 1000000ull) return -1;
 
     const uint64_t flags = task::irq_save();
@@ -101,8 +104,10 @@ int64_t create(task::Task* owner, uint64_t type, uint64_t initial) {
     slot.refs = 1;
     if (type == TYPE_MUTEX) {
         new (slot.storage) sync::Mutex();
-    } else {
+    } else if (type == TYPE_SEMAPHORE) {
         new (slot.storage) sync::Semaphore(static_cast<int>(initial));
+    } else {
+        new (slot.storage) sync::Condvar();
     }
     owner->sync_handles[handle_index] = static_cast<uint32_t>(object_index);
     task::irq_restore(flags);
@@ -170,6 +175,45 @@ int64_t release(task::Task* owner, uint64_t handle) {
     if (!ok) return -1;
 
     reinterpret_cast<sync::Semaphore*>(slot->storage)->release();
+    return 0;
+}
+
+int64_t wait(task::Task* owner, uint64_t cond_handle, uint64_t mutex_handle,
+             uint64_t timeout_ticks) {
+    if (owner == nullptr) return -1;
+    Slot* cond_slot = nullptr;
+    Slot* mutex_slot = nullptr;
+    const uint64_t flags = task::irq_save();
+    const bool ok = resolve(owner, cond_handle, TYPE_CONDVAR, &cond_slot) &&
+                    resolve(owner, mutex_handle, TYPE_MUTEX, &mutex_slot);
+    task::irq_restore(flags);
+    if (!ok) return -1;
+
+    sync::Mutex* mutex = reinterpret_cast<sync::Mutex*>(mutex_slot->storage);
+    if (mutex->owner != owner->pid) return -1;
+    sync::Condvar* cond = reinterpret_cast<sync::Condvar*>(cond_slot->storage);
+    return cond->wait(*mutex, timeout_ticks) ? 1 : 0;
+}
+
+int64_t signal(task::Task* owner, uint64_t handle) {
+    Slot* slot = nullptr;
+    const uint64_t flags = task::irq_save();
+    const bool ok = resolve(owner, handle, TYPE_CONDVAR, &slot);
+    task::irq_restore(flags);
+    if (!ok) return -1;
+
+    reinterpret_cast<sync::Condvar*>(slot->storage)->signal();
+    return 0;
+}
+
+int64_t broadcast(task::Task* owner, uint64_t handle) {
+    Slot* slot = nullptr;
+    const uint64_t flags = task::irq_save();
+    const bool ok = resolve(owner, handle, TYPE_CONDVAR, &slot);
+    task::irq_restore(flags);
+    if (!ok) return -1;
+
+    reinterpret_cast<sync::Condvar*>(slot->storage)->broadcast();
     return 0;
 }
 

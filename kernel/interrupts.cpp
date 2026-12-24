@@ -57,6 +57,9 @@ constexpr uint64_t SYS_SYNC_UNLOCK = 15; // (handle) -> 0, or -1.
 constexpr uint64_t SYS_SYNC_TAKE = 16;   // (handle, timeout) -> 1 acquired, 0 timed out, -1 error.
 constexpr uint64_t SYS_SYNC_RELEASE = 17; // (handle) -> 0, or -1.
 constexpr uint64_t SYS_SYNC_CLOSE = 18;  // (handle) -> 0, or -1. Releases this process's reference.
+constexpr uint64_t SYS_SYNC_WAIT = 19;   // (cond, mutex, timeout) -> 1 signalled, 0 timed out, -1 error.
+constexpr uint64_t SYS_SYNC_SIGNAL = 20; // (handle) -> 0, or -1.
+constexpr uint64_t SYS_SYNC_BROADCAST = 21; // (handle) -> 0, or -1.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -328,6 +331,19 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
             frame->rax = static_cast<uint64_t>(syncobj::close(task::current(), frame->rdi));
             break;
         }
+        case SYS_SYNC_WAIT: {
+            frame->rax = static_cast<uint64_t>(syncobj::wait(
+                task::current(), frame->rdi, frame->rsi, frame->rdx));
+            break;
+        }
+        case SYS_SYNC_SIGNAL: {
+            frame->rax = static_cast<uint64_t>(syncobj::signal(task::current(), frame->rdi));
+            break;
+        }
+        case SYS_SYNC_BROADCAST: {
+            frame->rax = static_cast<uint64_t>(syncobj::broadcast(task::current(), frame->rdi));
+            break;
+        }
         case SYS_FILESIZE: {
             char name[fs::MAX_FILENAME + 1];
             if (!copy_user_path(static_cast<uintptr_t>(frame->rdi), name, sizeof(name))) { frame->rax = SYS_ERROR; break; }
@@ -570,6 +586,57 @@ bool syscall_self_test() {
     f.rdi = 99;
     handle_syscall(&f);
     ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_WAIT;    // unknown condvar handle is rejected
+    f.rdi = 99;
+    f.rsi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_SIGNAL;  // unknown condvar handle is rejected
+    f.rdi = 99;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_BROADCAST;  // unknown condvar handle is rejected
+    f.rdi = 99;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_CREATE;  // condvar creation round-trip
+    f.rdi = 3;
+    handle_syscall(&f);
+    const uint64_t cond_h = f.rax;
+    ok = ok && cond_h != SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_SIGNAL;  // empty condvar signal succeeds
+    f.rdi = cond_h;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_SYNC_BROADCAST;  // empty condvar broadcast succeeds
+    f.rdi = cond_h;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_SYNC_WAIT;    // mutex argument must be a mutex handle
+    f.rdi = cond_h;
+    f.rsi = cond_h;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_CLOSE;
+    f.rdi = cond_h;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
 
     f = {};
     f.rax = SYS_SPAWN;     // kernel-space path pointer is rejected

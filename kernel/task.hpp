@@ -2,6 +2,8 @@
 
 #include "../include/stdint.hpp"
 #include "../include/stddef.hpp"
+#include "fd.hpp"
+#include "syncobj.hpp"
 
 namespace task {
 
@@ -19,6 +21,7 @@ using EntryFn = void (*)();
 using Pid = uint64_t;
 
 constexpr size_t TASK_STACK_SIZE = 16384;
+constexpr size_t TASK_NAME_CAPACITY = 32;
 constexpr Pid NO_PID = 0;
 
 struct Task {
@@ -33,10 +36,13 @@ struct Task {
     Pid next_sibling;
     int exit_code;
     uint64_t wake_tick;
-    const char* name;
+    uint64_t wait_deadline;
+    char name[TASK_NAME_CAPACITY];
     uint64_t cr3;
     uint64_t user_entry;
     uint64_t user_stack_top;
+    fd::Entry fds[fd::COUNT];
+    uint32_t sync_handles[syncobj::HANDLE_COUNT];
 };
 
 void init();
@@ -62,6 +68,11 @@ void unblock(Pid pid);
 void sleep_current(uint64_t ticks_to_sleep);
 
 bool wait_for_child(Pid* out_pid, int* out_exit_code);
+
+// Same as wait_for_child, but only collects the child with this exact PID
+// (pid != NO_PID). A valid PID that is not a child of the current task fails
+// immediately, and NO_PID fails the same way - they must not wait forever.
+bool wait_for_child_pid(Pid pid, Pid* out_pid, int* out_exit_code);
 
 [[noreturn]] void exit_current(int exit_code);
 

@@ -42,7 +42,7 @@ The disk image is `stage1` (512 bytes) + `stage2` (exactly 3072 bytes) + the ker
 2. `pmm::init()`, then self-tests for paging and syscall pointer validation.
 3. `heap::init()`, `task::init()`, then self-tests for the task lifecycle and ring 3 stack selection.
 4. `ata::init()`. If a drive is found, `fs::init()` mounts (or formats) VenomFS, `hello.elf` is written to it, and the ELF loader and filesystem error-handling self-tests run.
-5. `shell::init()`, then the main loop (`hlt`, poll keyboard, `shell::tick()`, feed characters to the shell).
+5. `shell::init()`, then the main loop (`hlt`, poll keyboard, `shell::tick()`, feed characters to the shell unless a ring 3 task is blocked reading the console).
 
 ## 2. Interrupts and Exceptions (`kernel/interrupts.*`)
 
@@ -82,22 +82,49 @@ NEW -> READY -> RUNNING -> { BLOCKED | SLEEPING } -> READY -> ...
 - **Scheduler**: the timer interrupt calls `scheduler::tick()`, which wakes sleeping tasks whose time has come and performs a round-robin switch every 5 ticks. `yield()` reschedules immediately. There are no priorities.
 - **Address spaces**: `create()` makes a kernel thread (`cr3 = 0`, shares the kernel address space). `create_process()` takes a private PML4. `switch_to()` reloads `CR3` only when the incoming task's address space differs from the one loaded.
 - **Kernel stack on ring 3 entry**: on each switch to a task that has a kernel stack, `TSS.RSP0` is set to the top of that task's own stack.
-- **Lifecycle**: `block_current()` / `unblock()`, `sleep_current()`, `exit_current()`, and `wait_for_child()`. On exit a task frees its stack and private address space; if its parent is alive it becomes a Zombie until the parent reaps it, otherwise it goes straight to Dead.
-- **No synchronization primitives** (mutex, semaphore) exist yet.
+- **Lifecycle**: `block_current()` / `unblock()`, `sleep_current()`, `exit_current()`, `wait_for_child()` (any child) and `wait_for_child_pid()` (one specific child). On exit a task frees its stack and private address space; if its parent is alive it becomes a Zombie until the parent reaps it, otherwise it goes straight to Dead.
+
+### Synchronization (`kernel/sync.*`)
+
+- `sync::Mutex`: FIFO waiter queue, recursive `lock()` / `unlock()` via an owner PID plus a depth counter. `unlock()` at depth 1 hands ownership to the oldest live waiter and wakes it, or marks the mutex free. Waiter nodes are small heap-allocated entries; a woken waiter frees its own node after observing the grant flag. `try_lock()` acquires without blocking (including recursively for the current owner); `lock_timeout(ticks)` blocks until acquired or until the deadline set in the task's `wait_deadline` expires, then removes its waiter node and returns false.
+- `sync::Semaphore`: counting permits plus a FIFO waiter queue. `take()` consumes a banked permit or blocks; `release()` grants directly to the oldest waiter when one is blocked, otherwise increments `count`. `try_take()` and `take_timeout(ticks)` mirror the mutex non-blocking and timed variants.
+- Both keep interrupts disabled around their state transitions and use the scheduler (`Blocked` + `scheduler::reschedule()`, `unblock()`); a spurious wake just re-checks state and blocks again without double-queuing. The scheduler's per-tick `wake_timed_tasks()` promotes sleeping tasks at `wake_tick` and blocked tasks whose `wait_deadline` is nonzero and reached.
+- `task::exit_current()` calls `sync::task_exited(self)` with interrupts still off: any mutex owned by the dying task is handed to its oldest live waiter (or marked free if none), and the dead PID's stale waiter nodes are dropped from every tracked primitive. Live primitives register in a fixed 32-entry registry so this scan is bounded.
+- `sync::self_test()` runs at boot and from the shell's `sync` command: recursive depth, a contended counter, FIFO hand-off order, zero-count semaphore hand-off, dead-owner hand-off, try-lock/try-take with contended failures, timed mutex lock timeout and success, timed semaphore take timeout and success, and a heap reclamation check.
+- Ring 3 reaches these primitives through `kernel/syncobj.*`: a global pool of 16 objects (placed into fixed slots with placement new and reference counted) and a per-process table of 8 handles. A handle is the slot index `0-7`; `spawn` children inherit the parent's handle slots and each adds a reference. `sync_close` or process exit releases the caller's references and destroys an object when its last reference is gone.
 
 ## 5. User Mode and System Calls (`kernel/ring3.*`, `kernel/usercopy.*`)
 
 - Ring 3 uses selectors `0x23` (code) and `0x2B` (data). `ring3::enter(entry, stack_top)` builds an `IRETQ` frame and drops to CPL 3.
-- **Calling convention**: `int 0x80`, syscall number in `rax`, arguments in `rdi` and `rsi`, result in `rax`.
+- **Calling convention**: `int 0x80`, syscall number in `rax`, arguments in `rdi`, `rsi` and `rdx`, result in `rax` (`-1` on error).
 
 | Number | Name | Behavior |
 |--------|------|----------|
 | 0 | `SYS_EXIT` | `rdi` = exit code; terminates the process |
 | 1 | `SYS_WRITE` | `rdi` = pointer, `rsi` = length (max 1 MiB); copies from user memory in 256-byte chunks and prints; returns bytes written or `-1` |
 | 2 | `SYS_SLEEP` | `rdi` = ticks; sleeps the caller; returns `0` |
+| 3 | `SYS_GETPID` | returns the caller's PID |
+| 4 | `SYS_GETPPID` | returns the caller's parent PID |
+| 5 | `SYS_UPTIME` | returns timer ticks since boot |
+| 6 | `SYS_READ` | `rdi` = fd, `rsi` = buffer, `rdx` = length (max 256); fd 0 is the console and blocks until a key arrives (unless length is 0); file descriptors read sequentially from their offset. Returns bytes read, `0` at EOF, or `-1` |
+| 7 | `SYS_FILESIZE` | `rdi` = path; returns the size in bytes or `-1` |
+| 8 | `SYS_READFILE` | `rdi` = path, `rsi` = buffer, `rdx` = length (max 4096); returns bytes copied or `-1` |
+| 9 | `SYS_SPAWN` | `rdi` = path, `rsi` = `argv[]`, `rdx` = `envp[]`; starts the ELF as a child of the caller. Each array is a user pointer to a NULL-terminated array of C strings (at most 16 arguments / 8 environment strings, 31 characters each); `0` means none, and `argv[0]` defaults to `path` when `argc` is 0. Returns the child PID or `-1` |
+| 10 | `SYS_WAITPID` | `rdi` = child PID (0 = any child), `rsi` = `int*` exit-code out parameter (0 = none); blocks until the child is a zombie, reaps it, writes its exit code, and returns the reaped PID or `-1`. A PID that is not the caller's child fails immediately |
+| 11 | `SYS_OPEN` | `rdi` = path, `rsi` = flags (must be 0 for read-only); opens an existing file in the lowest free descriptor from 3 to 7 and returns it, or `-1` |
+| 12 | `SYS_CLOSE` | `rdi` = fd; closes a descriptor from `SYS_OPEN` and returns `0`, or `-1`. Descriptors 0-2 cannot be closed |
+| 13 | `SYS_SYNC_CREATE` | `rdi` = type (`1` mutex, `2` semaphore), `rsi` = initial semaphore count; returns the handle `0-7` or `-1`. Rejects other types and semaphore counts over 1,000,000 |
+| 14 | `SYS_SYNC_LOCK` | `rdi` = mutex handle, `rsi` = timeout ticks (`0` = try-lock, `~0ull` = wait forever); returns `1` acquired, `0` busy/timed out, or `-1` error |
+| 15 | `SYS_SYNC_UNLOCK` | `rdi` = mutex handle; returns `0` or `-1` (the caller must own the mutex) |
+| 16 | `SYS_SYNC_TAKE` | `rdi` = semaphore handle, `rsi` = timeout ticks (`0` = try-take, `~0ull` = wait forever); returns `1` acquired, `0` timed out, or `-1` error |
+| 17 | `SYS_SYNC_RELEASE` | `rdi` = semaphore handle; returns `0` or `-1` |
+| 18 | `SYS_SYNC_CLOSE` | `rdi` = handle; drops the caller's reference and returns `0` or `-1` |
 
 Unknown numbers return `-1`.
 
+- **Blocking console input**: `SYS_READ(0, ...)` registers the task as a keyboard reader, blocks it in the scheduler, and is woken when a key is enqueued. The shell's input drain is suppressed while any ring 3 reader is registered, so keystrokes go to the waiting process.
+- **Per-process file descriptors**: each task owns an 8-entry `fd::Entry` table (`kernel/fd.*`) initialized to fd 0 = console input and fd 1/2 = console output. `SYS_OPEN` stores a path and offset; `SYS_READ` on a file descriptor reads from that offset via `fs::read_at()` and advances it; `SYS_CLOSE` frees the slot. Children get a fresh table (no descriptor inheritance), and descriptors are read-only.
+- **Ring 3 synchronization handles**: each task owns an 8-entry `sync_handles[]` table (`kernel/syncobj.*`); `SYS_SYNC_CREATE` allocates a global object slot and the lowest free handle slot. Mutex handles accept lock/unlock; semaphore handles accept take/release; every operation type-checks the object. `SYS_SYNC_LOCK`/`SYS_SYNC_TAKE` accept `0` for a non-blocking try and `~0ull` for an indefinite block. Handles survive across `spawn` at the same index, so parent and child coordinate through a shared mutex or semaphore. The boot syscall self-test rejects an unknown object type and unknown lock/close handles.
 - **Pointer validation**: `usercopy::copy_from_user` / `copy_to_user` walk the current page tables and require every page in the range to be present and user-accessible (and writable for writes) before touching it. A boot self-test exercises the rejection paths.
 - **Demos**: `usermode` runs a flat ring 3 program that prints via `SYS_WRITE` and then executes `cli` to trigger a real `#GP`. `stackoverflow` runs one that pushes onto its stack in an endless loop until it hits the unmapped guard page.
 
@@ -118,7 +145,7 @@ A small custom filesystem: flat namespace, up to 64 files, 31-character names, a
 | Free bitmap | 266 | 8 sectors | One bit per data sector |
 | Data | 274 onward | to sector 32768 | File contents |
 
-`fs::init()` formats the disk automatically if the superblock magic is missing. The API is `exists`, `file_size`, `read`, `write` (create or overwrite), `remove` and `entry_at`.
+`fs::init()` formats the disk automatically if the superblock magic is missing. The API is `exists`, `file_size`, `read`, `read_at` (byte-offset read used by file descriptors), `write` (create or overwrite), `remove` and `entry_at`.
 
 ## 7. Executables and Processes (`kernel/elf.*`, `kernel/process.*`)
 
@@ -130,14 +157,14 @@ A small custom filesystem: flat namespace, up to 64 files, 31-character names, a
 4. Map a 16 KiB user stack at `0x7FFFF000`, with an unmapped guard page just below it at `0x7FFFE000`.
 5. `task::create_process()` with the ELF's real `e_entry`. When scheduled, the task sets up the TSS and enters ring 3.
 
-Any failure frees what was allocated and reports a specific error message.
+Any failure frees what was allocated and reports a specific error message. `process::spawn(filename, argc, argv, envc, envp, &pid)` runs the same path silently for `SYS_SPAWN` and returns the child PID. The syscall layer first copies the user `argv[]`/`envp[]` arrays byte by byte into kernel heap buffers (each pointer validated, like `copy_user_path`), passes the copies to `spawn`, and frees them again on every path. Load buffers are allocated from the kernel heap per call, and interrupts stay off for the whole load, so a ring 3 `spawn` cannot interleave with the shell's `run` through shared static buffers or ATA I/O.
 
 ## 8. Drivers and Applications
 
 | Component | Files | Notes |
 |-----------|-------|-------|
 | VGA text terminal | `vga.*` | 80x25, colors, scrolling, hardware cursor |
-| PS/2 keyboard | `keyboard.*` | Scancode translation, shift, caps lock, extended scancodes |
+| PS/2 keyboard | `keyboard.*` | Scancode translation, shift, caps lock, extended scancodes, blocking reader registry |
 | Shell | `shell.*` | Command list in the [README](../README.md#shell-commands) |
 | Snake | `snake.*` | Runs inside the shell using the keyboard and VGA drivers |
 
@@ -149,7 +176,7 @@ Any failure frees what was allocated and reports a specific error message.
 | Entry and sequence | `kernel/kernel_entry.asm`, `kernel/kernel.cpp` |
 | Interrupts and syscalls | `kernel/interrupts.*` |
 | Memory | `kernel/pmm.*`, `kernel/paging.*`, `kernel/heap.*` |
-| Tasks and scheduling | `kernel/task.*`, `kernel/scheduler.*`, `kernel/task_switch.asm` |
+| Tasks and scheduling | `kernel/task.*`, `kernel/scheduler.*`, `kernel/task_switch.asm`, `kernel/sync.*`, `kernel/syncobj.*`, `kernel/fd.*` |
 | User mode | `kernel/ring3.*`, `kernel/usercopy.*`, `kernel/user_program*.asm`, `kernel/stack_overflow_program*.asm` |
 | Storage | `kernel/ata.*`, `kernel/fs.*` |
 | Executables | `kernel/elf.*`, `kernel/process.*`, `kernel/demo_elf.asm`, `kernel/user_link.ld` |
@@ -160,9 +187,9 @@ Any failure frees what was allocated and reports a specific error message.
 
 Summarized from the code; the full list lives in the [README](../README.md#known-limitations).
 
-- Single core, round-robin only, no priorities, no synchronization primitives.
+- Single core, round-robin only, no priorities. Mutexes and semaphores support non-blocking and timed waits and are exposed to ring 3 through per-process handles (16-object global pool, up to 8 handles per process, inherited by `spawn` children); there are no condition variables or read/write locks.
 - Memory management covers the first 1 GiB of RAM only.
-- Three syscalls; only the ring 0 shell can start processes; `wait` reaps any child.
+- Eighteen syscalls; ring 3 can start a child with `spawn` (arguments and environment included), reap one with `waitpid`, block on console input, open up to five read-only file descriptors per process, and use mutex/semaphore handles. The shell's `wait` reaps any child.
 - Static `ET_EXEC` ELF64 only, 64 KiB maximum, fixed 16 KiB stack.
 - VenomFS is flat, with 64 files and at most 4 extents per file, on a fixed 16 MiB area. The FAT32 volume after it is mounted read-only by `kernel/fat32.cpp` (8.3 names, no LFN).
 - PIC, PS/2 and VGA text mode only.

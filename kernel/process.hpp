@@ -2,6 +2,7 @@
 
 #include "../include/stdint.hpp"
 #include "../include/stddef.hpp"
+#include "task.hpp"
 
 namespace process {
 
@@ -41,6 +42,13 @@ bool build_initial_stack(uint8_t* window, size_t window_size,
 // Runs an ELF file. argv[0] defaults to `filename` when argc is 0.
 bool run(const char* filename, int argc = 0, const char* const* argv = nullptr,
          int envc = 0, const char* const* envp = nullptr);
+
+// Starts an ELF file as a child of the calling task, printing nothing.
+// argv[0] defaults to `filename` when argc is 0, and the environment is
+// empty when envc is 0. On success stores the child's PID in *out_child_pid
+// and returns true.
+bool spawn(const char* filename, int argc, const char* const* argv,
+           int envc, const char* const* envp, task::Pid* out_child_pid);
 
 bool self_test();
 

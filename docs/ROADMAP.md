@@ -13,18 +13,25 @@ The status below reflects the code in the repository. Architecture details are i
 - Kernel heap (`kmalloc` / `kfree`, split / merge, corruption detection)
 - Preemptive round-robin scheduler and multitasking
 - Process lifecycle: PID, parent / child, 7-state machine, exit codes, zombie reaping, sleep, idle task
-- Ring 3 user mode, TSS with per-task kernel stack, `int 0x80` syscalls (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`)
+- Kernel synchronization primitives: FIFO recursive `sync::Mutex` with dead-owner hand-off, counting `sync::Semaphore`, try-lock/try-take and timed waits, with a boot / shell self-test (`sync`)
+- Ring 3 synchronization syscalls (`sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`): 16-object global pool, 8 handles per process, handle inheritance through `spawn`, reference-counted close and exit cleanup
+- Ring 3 user mode, TSS with per-task kernel stack, `int 0x80` syscalls (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`)
+- Blocking console input (`SYS_READ` on fd 0 waits for a key; the shell does not steal keys) and per-process read-only file descriptors (`SYS_OPEN` / `SYS_READ` / `SYS_CLOSE`)
 - `W^X` memory protection: NX on user data/stack and the kernel heap, kernel image split into R+X / R / RW+NX pages, `CR0.WP`
 - System V `argc`/`argv`/`envp` entry stack for ELF processes (`run <file> [args...]`)
 - Scheduler stress tests (`stress [full]`) and a clean-build workflow (`make check-clean`)
+- GitHub Actions CI (`.github/workflows/build.yml`): builds the `x86_64-elf` cross-compiler (cached), builds the kernel and disk image, then runs `make check-clean` and `make test-fat32`
 - Syscall pointer validation (`usercopy`)
+- Ring 3 `spawn` syscall (creates a child process in its own address space; child PID returned)
+- `spawn` with arguments and environment (`argv[]`/`envp[]` user arrays, validated and copied per string)
+- `waitpid` syscall (ring 3 can reap a specific child, or any child with PID 0, and read its exit code)
 - ATA PIO driver
 - VenomFS persistent filesystem (custom, not FAT) with multi-extent files and automatic formatting
 - Read-only FAT32 driver and a host tool (`tools/mkfat32.py`) that builds the volume; host-side tests via `make test-fat32`
 - **ELF64 loader** with hardened validation (`W^X`, bounds and overlap checks, user-space range checks) and NX applied to non-executable segments
 - Interactive shell, including `ps`, `wait`, `sleep`, `run`, `meminfo`, `memtest`
 - Snake game (bonus)
-- Boot-time self-tests (paging, usercopy, task lifecycle, ring 3, ELF loader, filesystem)
+- Boot-time self-tests (paging, usercopy, task lifecycle, synchronization primitives, ring 3, ELF loader, filesystem)
 
 ## In Progress
 
@@ -34,11 +41,8 @@ The status below reflects the code in the repository. Architecture details are i
 
 **Processes and syscalls**
 
-- Blocking input, file descriptors, `spawn` / `wait` for ring 3
-- Let ring 3 processes spawn children (today only the ring 0 shell can)
-- `wait` for a specific PID
-- Synchronization primitives (mutex, semaphore)
 - Priorities or a smarter scheduler
+- Condition variables / read-write locks on top of the existing sync handle layer
 
 **Executables**
 
@@ -58,10 +62,6 @@ The status below reflects the code in the repository. Architecture details are i
 
 - APIC and SMP
 - Networking
-
-**Project hygiene**
-
-- Make the CI workflow run: move it from `example.github/` to `.github/` and install the `x86_64-elf` cross-compiler
 
 ## Known Limitations
 

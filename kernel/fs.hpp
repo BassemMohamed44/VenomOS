@@ -33,6 +33,11 @@ bool write(const char* name, const void* data, size_t size);
 
 bool read(const char* name, void* buffer, size_t buffer_capacity, size_t* out_bytes_read);
 
+// Reads up to buffer_capacity bytes starting at a byte offset in the file.
+// Returns false only on an ATA failure; reaching the end yields 0 bytes.
+bool read_at(const char* name, uint32_t offset, void* buffer, size_t buffer_capacity,
+             size_t* out_bytes_read);
+
 bool remove(const char* name);
 
 const FileEntry* entry_at(int index);

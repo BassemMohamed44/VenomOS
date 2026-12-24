@@ -1,8 +1,11 @@
 #include "interrupts.hpp"
 
 #include "../include/io.hpp"
+#include "fd.hpp"
 #include "fs.hpp"
+#include "heap.hpp"
 #include "keyboard.hpp"
+#include "syncobj.hpp"
 #include "process.hpp"
 #include "ring3.hpp"
 #include "scheduler.hpp"
@@ -38,9 +41,22 @@ constexpr uint64_t SYS_SLEEP = 2;
 constexpr uint64_t SYS_GETPID = 3;     // () -> pid
 constexpr uint64_t SYS_GETPPID = 4;    // () -> parent pid
 constexpr uint64_t SYS_UPTIME = 5;     // () -> timer ticks since boot
-constexpr uint64_t SYS_READ = 6;       // (fd, buf, len) -> bytes read; fd 0 = keyboard, non-blocking
+constexpr uint64_t SYS_READ = 6;       // (fd, buf, len<=256) -> bytes read or -1; fd 0 blocks for keyboard
 constexpr uint64_t SYS_FILESIZE = 7;   // (path) -> size in bytes, or -1
 constexpr uint64_t SYS_READFILE = 8;   // (path, buf, len) -> bytes copied (at most 4096), or -1
+constexpr uint64_t SYS_SPAWN = 9;      // (path, argv[], envp[]) -> child pid, or -1.
+                                       // argv[]/envp[] are NULL-terminated user
+                                       // arrays of C strings (nullptr/0 = empty)
+constexpr uint64_t SYS_WAITPID = 10;   // (child_pid, int* exit_code_ptr) -> reaped
+                                       // pid, or -1. child_pid 0 = any child.
+constexpr uint64_t SYS_OPEN = 11;      // (path, flags) -> fd, or -1. Read-only only (flags must be 0).
+constexpr uint64_t SYS_CLOSE = 12;     // (fd) -> 0, or -1. Only descriptors from SYS_OPEN may be closed.
+constexpr uint64_t SYS_SYNC_CREATE = 13; // (type, initial) -> handle 0..7, or -1. type 1 = mutex, 2 = semaphore.
+constexpr uint64_t SYS_SYNC_LOCK = 14;   // (handle, timeout) -> 1 acquired, 0 busy/timed out, -1 error.
+constexpr uint64_t SYS_SYNC_UNLOCK = 15; // (handle) -> 0, or -1.
+constexpr uint64_t SYS_SYNC_TAKE = 16;   // (handle, timeout) -> 1 acquired, 0 timed out, -1 error.
+constexpr uint64_t SYS_SYNC_RELEASE = 17; // (handle) -> 0, or -1.
+constexpr uint64_t SYS_SYNC_CLOSE = 18;  // (handle) -> 0, or -1. Releases this process's reference.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -211,6 +227,36 @@ bool copy_user_path(uintptr_t user_ptr, char* out, size_t capacity) {
     return false;
 }
 
+// A user argv/envp array: pointers are validated one by one and the strings
+// are copied byte by byte into heap buffers, like copy_user_path. On success
+// stores the string count in *out_count.
+bool copy_user_string_array(uintptr_t user_array, char** out, int max_entries,
+                            size_t max_string, int* out_count) {
+    for (int i = 0; i < max_entries; ++i) {
+        uint64_t str_ptr = 0;
+        if (!usercopy::copy_from_user(&str_ptr,
+                reinterpret_cast<const void*>(user_array + static_cast<uintptr_t>(i) * 8), 8)) {
+            return false;
+        }
+        if (str_ptr == 0) {
+            *out_count = i;
+            return i > 0;   // empty array must still be terminated
+        }
+        out[i] = nullptr;
+        // One byte past capacity so copy_user_path fails instead of
+        // silently truncating a too-long string.
+        char* copy = static_cast<char*>(heap::kmalloc(max_string + 1));
+        if (copy == nullptr) return false;
+        if (copy_user_path(static_cast<uintptr_t>(str_ptr), copy, max_string + 1)) {
+            out[i] = copy;   // kept until the caller frees it after the spawn
+        } else {
+            heap::kfree(copy);
+            return false;
+        }
+    }
+    return false;   // no terminator inside max_entries
+}
+
 void handle_syscall(interrupts::InterruptFrame* frame) {
     switch (frame->rax) {
         case SYS_GETPID: {
@@ -228,20 +274,58 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
             break;
         }
         case SYS_READ: {
-            const uint64_t fd = frame->rdi;
+            const uint64_t descriptor = frame->rdi;
             uintptr_t user_buf = static_cast<uintptr_t>(frame->rsi);
             uint64_t length = frame->rdx;
-            if (fd != 0 || length > 256) { frame->rax = SYS_ERROR; break; }
+            if (length > 256) { frame->rax = SYS_ERROR; break; }
             uint8_t chunk[256];
-            size_t got = 0;
-            while (got < length && keyboard::available()) {
-                chunk[got++] = static_cast<uint8_t>(keyboard::read_char());
-            }
-            if (got > 0 && !usercopy::copy_to_user(reinterpret_cast<void*>(user_buf), chunk, got)) {
+            const int64_t got = fd::read(task::current(), descriptor, chunk, static_cast<size_t>(length));
+            if (got < 0) { frame->rax = SYS_ERROR; break; }
+            if (got > 0 && !usercopy::copy_to_user(reinterpret_cast<void*>(user_buf), chunk, static_cast<size_t>(got))) {
                 frame->rax = SYS_ERROR;
                 break;
             }
-            frame->rax = got;
+            frame->rax = static_cast<uint64_t>(got);
+            break;
+        }
+        case SYS_OPEN: {
+            if (frame->rsi != 0) { frame->rax = SYS_ERROR; break; }
+            char name[fs::MAX_FILENAME + 1];
+            if (!copy_user_path(static_cast<uintptr_t>(frame->rdi), name, sizeof(name))) { frame->rax = SYS_ERROR; break; }
+            const int64_t descriptor = fd::open(task::current(), name);
+            frame->rax = descriptor < 0 ? SYS_ERROR : static_cast<uint64_t>(descriptor);
+            break;
+        }
+        case SYS_CLOSE: {
+            if (fd::close(task::current(), frame->rdi) < 0) { frame->rax = SYS_ERROR; break; }
+            frame->rax = 0;
+            break;
+        }
+        case SYS_SYNC_CREATE: {
+            const int64_t handle = syncobj::create(task::current(), frame->rdi, frame->rsi);
+            frame->rax = handle < 0 ? SYS_ERROR : static_cast<uint64_t>(handle);
+            break;
+        }
+        case SYS_SYNC_LOCK: {
+            frame->rax = static_cast<uint64_t>(
+                syncobj::lock(task::current(), frame->rdi, frame->rsi));
+            break;
+        }
+        case SYS_SYNC_UNLOCK: {
+            frame->rax = static_cast<uint64_t>(syncobj::unlock(task::current(), frame->rdi));
+            break;
+        }
+        case SYS_SYNC_TAKE: {
+            frame->rax = static_cast<uint64_t>(
+                syncobj::take(task::current(), frame->rdi, frame->rsi));
+            break;
+        }
+        case SYS_SYNC_RELEASE: {
+            frame->rax = static_cast<uint64_t>(syncobj::release(task::current(), frame->rdi));
+            break;
+        }
+        case SYS_SYNC_CLOSE: {
+            frame->rax = static_cast<uint64_t>(syncobj::close(task::current(), frame->rdi));
             break;
         }
         case SYS_FILESIZE: {
@@ -266,6 +350,73 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                 break;
             }
             frame->rax = got;
+            break;
+        }
+        case SYS_SPAWN: {
+            char name[fs::MAX_FILENAME + 1];
+            const uintptr_t argv_ptr = static_cast<uintptr_t>(frame->rsi);
+            const uintptr_t envp_ptr = static_cast<uintptr_t>(frame->rdx);
+
+            // nullptr means "no arguments / no environment". Anything else
+            // must point at a NULL-terminated array of user C strings.
+            char* argv_ptrs[process::MAX_ARGS] = {};
+            char* envp_ptrs[process::MAX_ENVS] = {};
+            int argc = 0, envc = 0;
+            if (argv_ptr != 0 &&
+                    !copy_user_string_array(argv_ptr, argv_ptrs, process::MAX_ARGS,
+                                            fs::MAX_FILENAME, &argc)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            if (envp_ptr != 0 &&
+                    !copy_user_string_array(envp_ptr, envp_ptrs, process::MAX_ENVS,
+                                            fs::MAX_FILENAME, &envc)) {
+                for (int i = 0; i < argc; ++i) heap::kfree(argv_ptrs[i]);
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            if (!copy_user_path(static_cast<uintptr_t>(frame->rdi), name, sizeof(name))) {
+                for (int i = 0; i < argc; ++i) heap::kfree(argv_ptrs[i]);
+                for (int i = 0; i < envc; ++i) heap::kfree(envp_ptrs[i]);
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            const char* argv_strings[process::MAX_ARGS] = {};
+            for (int i = 0; i < argc; ++i) argv_strings[i] = argv_ptrs[i];
+            const char* envp_strings[process::MAX_ENVS] = {};
+            for (int i = 0; i < envc; ++i) envp_strings[i] = envp_ptrs[i];
+
+            task::Pid child_pid = task::NO_PID;
+            bool spawned = process::spawn(name, argc, argv_strings, envc, envp_strings, &child_pid);
+            for (int i = 0; i < argc; ++i) heap::kfree(argv_ptrs[i]);
+            for (int i = 0; i < envc; ++i) heap::kfree(envp_ptrs[i]);
+            if (!spawned || child_pid == task::NO_PID) { frame->rax = SYS_ERROR; break; }
+            frame->rax = static_cast<uint64_t>(child_pid);
+            break;
+        }
+        case SYS_WAITPID: {
+            const uintptr_t status_ptr = static_cast<uintptr_t>(frame->rsi);
+            if (status_ptr != 0 &&
+                    !usercopy::validate_user_range(status_ptr, sizeof(int), true)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            task::Pid reaped = task::NO_PID;
+            int exit_code = 0;
+            bool reaped_ok = (frame->rdi == 0)
+                    ? task::wait_for_child(&reaped, &exit_code)
+                    : task::wait_for_child_pid(static_cast<task::Pid>(frame->rdi), &reaped, &exit_code);
+            if (!reaped_ok) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            if (status_ptr != 0 &&
+                    !usercopy::copy_to_user(reinterpret_cast<void*>(status_ptr),
+                                            &exit_code, sizeof(int))) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            frame->rax = static_cast<uint64_t>(reaped);
             break;
         }
         case SYS_EXIT: {
@@ -376,6 +527,75 @@ bool syscall_self_test() {
     f.rdi = 1;
     handle_syscall(&f);
     ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_READ;      // unknown descriptor is rejected
+    f.rdi = 99;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_OPEN;      // kernel-space path pointer is rejected
+    f.rdi = reinterpret_cast<uint64_t>(kernel_path);
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_CLOSE;     // standard descriptors cannot be closed
+    f.rdi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_CLOSE;     // unused descriptor is rejected
+    f.rdi = 99;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_CREATE;  // unknown sync object type is rejected
+    f.rdi = 99;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_LOCK;    // unknown sync handle is rejected
+    f.rdi = 99;
+    f.rsi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_CLOSE;   // closing an unknown sync handle is rejected
+    f.rdi = 99;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SPAWN;     // kernel-space path pointer is rejected
+    f.rdi = reinterpret_cast<uint64_t>(kernel_path);
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SPAWN;     // kernel-space argv/envp pointers are rejected
+    f.rdi = reinterpret_cast<uint64_t>(kernel_path);
+    f.rsi = reinterpret_cast<uint64_t>(kernel_path);
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_WAITPID;   // kernel-space status pointer is rejected
+    f.rdi = 0;
+    f.rsi = reinterpret_cast<uint64_t>(kernel_path);
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_WAITPID;   // waiting for a pid that is not our child fails
+    f.rdi = task::current() != nullptr ? static_cast<uint64_t>(task::current()->pid) : 0;
+    handle_syscall(&f);
+    ok = ok && (task::current() == nullptr || f.rax == SYS_ERROR);
 
     return ok;
 }

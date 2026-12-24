@@ -7,6 +7,7 @@
 #include "process.hpp"
 #include "ring3.hpp"
 #include "snake.hpp"
+#include "sync.hpp"
 #include "task.hpp"
 #include "vga.hpp"
 #include "../include/version.hpp"
@@ -140,7 +141,7 @@ void execute() {
     if (token_is(command, token_len, "help")) {
         vga::print("Commands: help, clear, version, whoami, snake, meminfo, memtest,\n");
         vga::print("          usermode, stackoverflow, tasks, ls, cat, write, rm, run, ps, wait, sleep,\n");
-        vga::print("          stress [full], fat ls [path], fat cat <path>\n");
+        vga::print("          sync, stress [full], fat ls [path], fat cat <path>\n");
     } else if (token_is(command, token_len, "clear")) {
         vga::clear(vga::Color::LightGrey, vga::Color::Black);
     } else if (token_is(command, token_len, "version")) {
@@ -200,6 +201,16 @@ void execute() {
             vga::print("Failed to create one or both demo tasks (out of task slots or memory).\n");
             vga::set_color(vga::Color::White, vga::Color::Black);
         }
+    } else if (token_is(command, token_len, "sync")) {
+        vga::print("Sync primitives self-test: ");
+        if (sync::self_test()) {
+            vga::set_color(vga::Color::LightGreen, vga::Color::Black);
+            vga::print("PASS\n");
+        } else {
+            vga::set_color(vga::Color::LightRed, vga::Color::Black);
+            vga::print("FAIL\n");
+        }
+        vga::set_color(vga::Color::White, vga::Color::Black);
     } else if (token_is(command, token_len, "fat")) {
         if (!fat32::mounted()) {
             vga::print("No FAT32 volume is mounted (the disk image has none).\n");
@@ -354,7 +365,7 @@ void execute() {
             vga::print("    ");
             vga::print(state_name(t->state));
             vga::print("    ");
-            vga::print(t->name != nullptr ? t->name : "?");
+            vga::print(t->name[0] != '\0' ? t->name : "?");
             if (t->state == task::State::Zombie) {
                 vga::print(" (exit code ");
                 print_int(t->exit_code);

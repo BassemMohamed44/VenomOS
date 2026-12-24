@@ -29,11 +29,16 @@ int index_of(task::Task* candidate) {
     return -1;
 }
 
-void wake_sleeping_tasks() {
+void wake_timed_tasks() {
     uint64_t now = interrupts::ticks();
     for (int i = 0; i < task::capacity(); ++i) {
         task::Task* t = task::at(i);
-        if (t != nullptr && t->state == task::State::Sleeping && now >= t->wake_tick) {
+        if (t == nullptr) continue;
+        if (t->state == task::State::Sleeping && now >= t->wake_tick) {
+            t->state = task::State::Ready;
+        } else if (t->state == task::State::Blocked &&
+                   t->wait_deadline != 0 && now >= t->wait_deadline) {
+            t->wait_deadline = 0;
             t->state = task::State::Ready;
         }
     }
@@ -42,7 +47,7 @@ void wake_sleeping_tasks() {
 }
 
 void tick() {
-    wake_sleeping_tasks();
+    wake_timed_tasks();
 
     if (++tick_counter < TICKS_PER_SWITCH) return;
     tick_counter = 0;

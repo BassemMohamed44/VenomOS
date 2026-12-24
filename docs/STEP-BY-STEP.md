@@ -17,8 +17,13 @@ Keyboard/Shell), Ring 3 (User Mode), Multitasking (preemptive kernel
 threads), Filesystem (VenomFS), Process Loading (isolated address
 spaces), ELF Loader (real ELF64 parsing, multi-segment), Phase A
 (hardened ELF validation), Phase B (full process lifecycle: PCB, PID/
-parent/child, real state machine, exit codes), syscall pointer
-validation (`usercopy`), and NX enforcement for ELF segments**. Plus a
+parent/child, real state machine, exit codes), Phase C (ring 3
+`spawn` with arguments/environment + `waitpid`), Phase D (kernel
+synchronization primitives: `sync::Mutex` / `sync::Semaphore`), Phase E
+(blocking console input and per-process read-only file descriptors), Phase F
+(synchronization try-lock/timed waits and ring 3 sync handle syscalls),
+syscall pointer validation (`usercopy`), and NX enforcement for ELF
+segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
 
 ## What each stage/component does
@@ -204,8 +209,8 @@ timer interrupt.
 - No task priorities, no sleep/wake, no inter-task synchronization
   primitives (mutexes/semaphores) yet - just round-robin and
   cooperative `yield()`.
-  **Superseded in part:** sleep/wake exists (Phase B). Priorities and
-  mutexes/semaphores still do not.
+  **Superseded in part:** sleep/wake exists (Phase B), and mutexes and
+  semaphores exist (Phases D and F); priorities still do not.
 
 ## Filesystem (VenomFS) — how it works
 
@@ -534,6 +539,220 @@ sleep 36               -> shell pauses for ~2 seconds, then "Awake."
 and `whoami` regression-tested again afterward to confirm nothing else
 broke.
 
+## Phase C — Ring 3 `spawn` with arguments + `waitpid`
+
+Two new ring 3 capabilities:
+
+- **`SYS_SPAWN` (9) now takes arguments and environment**:
+  `rdi` = path, `rsi` = user pointer to a NULL-terminated array of
+  C strings (`argv`), `rdx` = the same for `envp` (`0`/`nullptr`
+  means "none"). Each pointer in the arrays is validated one by one
+  with the existing page-walk, and every string is copied byte by
+  byte into a kernel heap buffer (`copy_user_string_array()` in
+  `kernel/interrupts.cpp`) - the same per-string discipline as
+  `copy_user_path`, so a hostile array can't smuggle a kernel-space
+  pointer through one entry and a user-space pointer through the
+  next, and a too-long string can't overflow its copy buffer.
+  Limits: 16 arguments, 8 environment strings, 31 characters each
+  (the `MAX_ARG_BYTES` budget of `process::build_initial_stack()`
+  still applies on top). The syscall layer frees every copied string
+  on *every* exit path, including the ones where `spawn` itself
+  fails.
+- **`SYS_WAITPID` (10)**: `rdi` = child PID (0 = any child),
+  `rsi` = user pointer to an `int` to receive the exit code (0 =
+  "not interested"). The kernel adds
+  `task::wait_for_child_pid(pid, ...)` - `wait_for_child()` with an
+  exact-PID filter - which fails fast (no blocking) for a PID that
+  doesn't exist or isn't the caller's child, and otherwise blocks
+  until that child becomes a Zombie, then reaps the exact same way
+  `wait_for_child()` does (shared `collect_zombie_child()` helper,
+  so the one child list, one reaping rule).
+
+### Verified end-to-end
+`tests/ring3_spawn_test.py` boots the real disk image, runs
+`hello.elf` from the shell, and the shell-started copy (detected
+via `SYS_GETPPID`) does the whole sequence in ring 3:
+`spawn("hello.elf", {"", "venom-ar"}, {})` ->
+`waitpid(child, 0x1000)` must fail (a below-user-space pointer is
+not a valid status buffer) -> `waitpid(child, &status)` must return
+the child's exact PID with `status == 42` -> `waitpid(0, ...)` must
+fail (no children left). Meanwhile the child itself prints its own
+argv, so the screen shows `venom-ar` coming back from the child's
+own stack - proof the argument actually crossed into the child's
+address space, not just that `spawn` "succeeded". Boot self-tests
+add: `spawn` with a kernel-space argv pointer is rejected, and
+`waitpid` with a kernel-space status pointer (or a PID that isn't
+the caller's child) is rejected.
+
+## Phase D — Kernel Synchronization Primitives
+
+`kernel/sync.hpp` / `kernel/sync.cpp` add kernel-only `sync::Mutex` and
+`sync::Semaphore` on top of the existing Blocked state and scheduler:
+
+- `Mutex`: FIFO waiter queue; recursive `lock()` / `unlock()` via owner
+  PID + depth counter; `unlock()` at depth 1 hands ownership to the
+  oldest live waiter and wakes it; waiters allocate small heap nodes
+  with a `granted` flag and free them after waking.
+- `Semaphore`: counting permits + FIFO waiter queue; `release()` grants
+  directly to the oldest waiter or banks a permit; `take()` consumes a
+  banked permit or blocks.
+- Spurious wakes (e.g. from unrelated unblocks) are harmless: a woken
+  waiter that was not granted re-checks state and blocks again without
+  duplicating its queue node.
+- Dead-owner safety: `task::exit_current()` calls
+  `sync::task_exited()` with interrupts still off; tracked mutexes (a
+  fixed 16-entry registry of live primitives) owned by the dying task
+  are handed to the oldest live waiter or marked free, and its stale
+  waiter nodes are dropped.
+- `sync::self_test()` runs at boot and from the new `sync` shell
+  command: recursive depth, contended counter (2 workers + shell,
+  4 increments each => 12), FIFO hand-off order, zero-count semaphore
+  hand-off, dead-owner hand-off, and a heap-leak check after reaping
+  every worker.
+- **Superseded:** the primitives are no longer kernel-only. Phase F added
+  try-lock/timed wait variants, raised the tracked-object registry from
+  16 to 32 entries, and exposed mutexes and semaphores to ring 3 through
+  `kernel/syncobj.*` and syscalls 13-18.
+
+### Verified end-to-end
+`tests/ring3_sync_test.py` boots the image in QEMU, waits for the shell
+prompt, clears the screen so the boot-time self-test line cannot be
+mistaken for the command result, types `sync`, and requires
+`Sync primitives self-test: PASS`; it passed against the real image.
+The existing `tests/ring3_spawn_test.py` and
+`tests/ring3_fault_test.py` were rerun as regressions. The kernel raw
+binary is 110,744 of 114,688 bytes after the change (`sync.cpp` is
+compiled with `-Os` to fit the 112 KiB boot budget).
+
+## Phase E — Blocking Input and Per-Process File Descriptors
+
+Implemented as two sub-stages so each piece was verified on its own.
+
+### Phase E.1 — Blocking keyboard input
+
+- `SYS_READ(0, buf, len)` now blocks the calling task until at least one
+  key is available, then consumes up to `len` buffered characters. A
+  zero-length read returns `0` immediately without blocking.
+- `keyboard::read_blocking()` registers the caller in a PID reader set
+  (128 entries), sleeps via `task::block_current()` and re-checks the
+  keyboard queue; `keyboard::enqueue()` wakes every registered reader.
+  `keyboard::read_for_shell()` returns false while any ring 3 reader is
+  registered, so the kernel main loop cannot steal keystrokes from a
+  blocked process.
+- `tests/ring3_input_test.py` injects a ring 3 program that checks a
+  zero-length read, prints `INPUTREADY`, blocks in `SYS_READ(0, buf, 8)`,
+  and after the harness types `q` prints `INPUTGOT:q`. It passed in QEMU.
+
+### Phase E.2 — Per-process read-only file descriptors
+
+- New `kernel/fd.hpp` / `kernel/fd.cpp`: each task owns an 8-entry
+  descriptor table (`fd::Entry`: up to 31-character path, byte offset,
+  type). `fd::init()` installs fd 0 as console input and fd 1/2 as
+  console output; `fd::open()` finds an existing VenomFS file and uses
+  the lowest free slot from 3 to 7; `fd::read()` dispatches console input
+  to `keyboard::read_blocking()` or files to `fs::read_at()` and advances
+  the file offset; `fd::close()` only closes file descriptors from 3 up.
+- `fs::read_at()` performs offset-aware sequential reads across extents
+  and sectors, returning 0 bytes at or past EOF and failing only on ATA
+  errors.
+- Syscalls added: `SYS_OPEN` (11: path, flags must be 0 for read-only)
+  and `SYS_CLOSE` (12: fd). `SYS_READ` (6) now dispatches through the
+  caller's descriptor table. Descriptors are not inherited by `spawn`
+  children, since every task starts with a fresh standard table.
+- The boot syscall self-test adds rejection cases for `SYS_OPEN` with a
+  kernel-space path, `SYS_READ` on an unknown descriptor, and
+  `SYS_CLOSE` on fd 0 or an unused descriptor.
+- `tests/ring3_fd_test.py` uses the shell to create `t.txt`, then runs an
+  injected ring 3 program covering open/missing file/nonzero flags,
+  partial reads, EOF, zero-length read, close/double-close/read-after-close,
+  reopening descriptor reuse, bad descriptors, and a full 256-byte chunked
+  read of `hello.elf` whose total matches `SYS_FILESIZE` (also checking the
+  ELF magic on the first chunk). It passed in QEMU.
+- `fd.cpp` and `fs.cpp` are compiled with `-Os`; the kernel raw binary is
+  110,744 of 114,688 bytes.
+
+### Verified end-to-end
+`tests/ring3_fd_test.py` passed in QEMU, and the existing
+`tests/ring3_input_test.py`, `tests/ring3_sync_test.py`,
+`tests/ring3_spawn_test.py` and `tests/ring3_fault_test.py` (7/7 cases)
+were rerun as regressions and all passed.
+
+## Phase F — Synchronization Try-Lock/Timed Waits and Ring 3 Sync Handles
+
+Implemented as two sub-stages so each piece was verified on its own.
+
+### Phase F.1 — Kernel try-lock and timed waits
+
+- `sync::Mutex` gained `try_lock()` (non-blocking, still recursive for the
+  owner) and `lock_timeout(ticks)`. `sync::Semaphore` gained `try_take()`
+  and `take_timeout(ticks)`. A timeout of `0` delegates to the try variant;
+  a timed wait returns `false` after removing and freeing its waiter node,
+  or `true` once the object is acquired/handed over.
+- `task::Task` gained `uint64_t wait_deadline` (0 = no timed wait, cleared
+  on block/unblock/sleep and on sync returns). `scheduler.cpp`'s
+  `wake_timed_tasks()` promotes sleeping tasks at `wake_tick` and blocked
+  tasks whose nonzero `wait_deadline` has been reached.
+- `sync::self_test()` was extended with: try-lock/try-take and contended
+  try failures; timed mutex lock timeout (8 ticks) and success (200 ticks);
+  timed semaphore take timeout and success; and the final heap recovery
+  check renumbered to (i). The tracked-primitive registry was raised from
+  16 to 32 entries.
+- `tests/ring3_sync_test.py` passed in QEMU (the boot self-test line shows
+  `Sync primitives self-test: PASS`).
+
+### Phase F.2 — Ring 3 sync syscalls and handle layer
+
+- New `kernel/syncobj.hpp` / `kernel/syncobj.cpp`: a global pool of 16
+  synchronization objects in fixed 64-byte slots (placement-new of
+  `sync::Mutex` / `sync::Semaphore`, explicit destructor on destroy) with
+  reference counts, and a per-task `sync_handles[8]` table
+  (`EMPTY_REF = 0xFFFFFFFF`). A handle is the table index `0-7`; `create`
+  picks the lowest free object slot and handle slot. `spawn` children
+  inherit the parent's handle slots in `task::init_common_slot()` (each
+  object's refcount is incremented); `exit_current()` calls
+  `syncobj::task_exited()` after `sync::task_exited()`, dropping the dead
+  task's references and destroying objects at refcount zero.
+- Six syscalls added: `SYS_SYNC_CREATE` (13: type `1` mutex / `2`
+  semaphore, initial count -> handle or -1; rejects other types and
+  semaphore initial counts over 1,000,000), `SYS_SYNC_LOCK` (14: handle,
+  timeout ticks -> `1` acquired, `0` busy/timed out, `-1` error),
+  `SYS_SYNC_UNLOCK` (15: handle -> `0` or `-1`; caller must own the
+  mutex), `SYS_SYNC_TAKE` (16: handle, timeout ticks -> `1`/`0`/`-1`),
+  `SYS_SYNC_RELEASE` (17: handle -> `0` or `-1`), `SYS_SYNC_CLOSE` (18:
+  handle -> `0` or `-1`). Timeout `0` is no-wait and `~0ull` is wait
+  forever; other values wait that many timer ticks.
+- The boot syscall self-test adds rejection cases for `SYS_SYNC_CREATE`
+  with an unknown type, `SYS_SYNC_LOCK` with an unknown handle, and
+  `SYS_SYNC_CLOSE` with an unknown handle.
+- New `tests/ring3_sync_api_test.py` injects a parent/child program into
+  `demo_elf.asm` (in the temp build only). The parent creates handles 0
+  (mutex), 1 (ready semaphore), and 2 (data semaphore), checks recursive
+  try-lock/unlock and rejecting a third unlock, checks empty semaphore
+  no-wait/timed take and release/take, then holds the mutex and spawns a
+  child with argument `m`. The child verifies try/timed lock failures,
+  signals the ready semaphore, blocks forever on the mutex; the parent
+  unlocks it and reaps exit code 42. A second child (`s`) verifies
+  semaphore try/timed failures, signals ready, blocks forever on the data
+  semaphore; the parent releases it and reaps exit code 42. Finally it
+  closes all handles and checks double-close and out-of-range close fail,
+  printing `SYNCAPIPASS`. The test passed in QEMU.
+- Test-injection note: the injected strings are placed in `.rodata`.
+  The pre-existing VenomFS boot self-test deliberately writes a 1 KiB
+  fragmented test file into blocks 10 and 20, which overlaps one sector of
+  the larger `hello.elf` once the injected `.text` passes file offset
+  `0x1400`; keeping the printed strings in `.rodata` avoids relying on
+  that sector without changing the filesystem code.
+- `task.cpp`, `interrupts.cpp`, `sync.cpp`, `fd.cpp`, `fs.cpp` and
+  `syncobj.cpp` are compiled with `-Os` to stay inside the 112 KiB kernel
+  budget. The repository build's raw kernel is 110,744 of 114,688 bytes.
+
+### Verified end-to-end
+`tests/ring3_sync_api_test.py` passed in QEMU with `SYNCAPIPASS`, and the
+existing `tests/ring3_fd_test.py`, `tests/ring3_input_test.py`,
+`tests/ring3_sync_test.py`, `tests/ring3_spawn_test.py` and
+`tests/ring3_fault_test.py` (7/7 cases) were rerun as regressions and all
+passed.
+
 ## Folder structure
 ```
 VenomOS/
@@ -548,6 +767,7 @@ VenomOS/
 │   │   user_program_blob.asm, stack_overflow_program.asm,
 │   │   stack_overflow_program_blob.asm,
 │   │   task.cpp/.hpp, scheduler.cpp/.hpp, task_switch.asm,
+│   │   sync.cpp/.hpp, syncobj.cpp/.hpp, fd.cpp/.hpp,
 │   │   ata.cpp/.hpp, fs.cpp/.hpp,
 │   │   process.cpp/.hpp, elf.cpp/.hpp, demo_elf.asm,
 │   │   demo_hello_blob.asm, user_link.ld,
@@ -555,7 +775,8 @@ VenomOS/
 ├── include/
 │   ├── io.hpp, stdint.hpp, stddef.hpp
 ├── docs/         (ARCHITECTURE.md, ROADMAP.md, STEP-BY-STEP.md)
-├── example.github/  (CI workflow, issue and PR templates)
+├── .github/workflows/  (CI workflow)
+├── example.github/  (issue and PR templates)
 ├── build/        (generated, not committed)
 ├── Makefile
 └── README.md
@@ -591,7 +812,8 @@ space, and runs it as a genuine process - try `run hello.elf`),
 **`ps`** (lists every live PCB: PID, PPID, state, name, exit code for
 zombies), **`wait`** (blocks until any child of the shell exits,
 reaping it and reporting its exit code), **`sleep <ticks>`** (puts the
-shell task itself to sleep for real, ~18 ticks/second).
+shell task itself to sleep for real, ~18 ticks/second), **`sync`**
+(runs the kernel synchronization self-test).
 
 ## Honesty notes (kept here on purpose)
 - `kernel_main()` waits using the real hardware timer while the
@@ -690,14 +912,10 @@ shell task itself to sleep for real, ~18 ticks/second).
   again afterward.
 
 ## Next phase ideas (not started)
-Ring-3 processes spawning their own children (currently only the
-shell, in ring 0, can call `process::run()`), waiting for a *specific*
-PID instead of just "any child", dynamic linking/PIE support, more
-syscalls (`read`, file access, `getpid`), synchronization primitives
-(mutex/semaphore) now that concurrent isolated processes genuinely
-exist, a host-side tool for putting programs on the disk image, or
-growing VenomFS toward directories and chained allocation beyond
-4 extents per file.
+Dynamic linking/PIE support, a host-side tool for putting
+programs on the disk image, or growing VenomFS toward directories and
+chained allocation beyond 4 extents per file; condition variables or
+read/write locks on top of the sync handle layer.
 
 NX enforcement and syscall pointer validation, which earlier versions
 of this list named, are done. See [ROADMAP.md](ROADMAP.md) for the

@@ -5,6 +5,7 @@
 #include "paging.hpp"
 #include "ring3.hpp"
 #include "scheduler.hpp"
+#include "sync.hpp"
 
 extern "C" void switch_context(uint64_t* old_rsp_out, uint64_t new_rsp);
 
@@ -24,6 +25,14 @@ int current_index = -1;
 
 Pid make_pid(int slot_index, uint64_t generation) {
     return (generation << PID_INDEX_BITS) | (static_cast<uint64_t>(slot_index) + 1);
+}
+
+void copy_task_name(char* dest, const char* src) {
+    size_t i = 0;
+    if (src != nullptr) {
+        for (; i + 1 < TASK_NAME_CAPACITY && src[i] != '\0'; ++i) dest[i] = src[i];
+    }
+    dest[i] = '\0';
 }
 
 int pid_slot_index(Pid pid) {
@@ -167,7 +176,10 @@ Task* init_common_slot(EntryFn entry, const char* name) {
     }
     slot->exit_code = 0;
     slot->wake_tick = 0;
-    slot->name = name;
+    slot->wait_deadline = 0;
+    copy_task_name(slot->name, name);
+    fd::init(slot);
+    syncobj::inherit(parent, slot);
 
     return slot;
 }
@@ -205,8 +217,11 @@ void init() {
     tasks[0].next_sibling = NO_PID;
     tasks[0].exit_code = 0;
     tasks[0].wake_tick = 0;
-    tasks[0].name = "shell";
+    tasks[0].wait_deadline = 0;
+    copy_task_name(tasks[0].name, "shell");
     tasks[0].cr3 = 0;
+    fd::init(&tasks[0]);
+    syncobj::init_handles(&tasks[0]);
     current_index = 0;
 
     Task* idle = create(&idle_entry, "idle");
@@ -329,6 +344,7 @@ void switch_to(Task* next) {
 void block_current() {
     Task* self = current();
     if (self == nullptr) return;
+    self->wait_deadline = 0;
     self->state = State::Blocked;
     scheduler::reschedule();
 
@@ -337,6 +353,7 @@ void block_current() {
 void unblock(Pid pid) {
     Task* t = find_by_pid(pid);
     if (t != nullptr && t->state == State::Blocked) {
+        t->wait_deadline = 0;
         t->state = State::Ready;
     }
 }
@@ -344,9 +361,24 @@ void unblock(Pid pid) {
 void sleep_current(uint64_t ticks_to_sleep) {
     Task* self = current();
     if (self == nullptr) return;
+    self->wait_deadline = 0;
     self->wake_tick = interrupts::ticks() + ticks_to_sleep;
     self->state = State::Sleeping;
     scheduler::reschedule();
+
+}
+
+namespace {
+
+// Collects a dead child from parent's child list (must be called with a
+// zombie `child` already located).
+void collect_zombie_child(Task* parent, Task* child, Pid* out_pid, int* out_exit_code) {
+    if (out_pid != nullptr) *out_pid = child->pid;
+    if (out_exit_code != nullptr) *out_exit_code = child->exit_code;
+    remove_child(parent, child->pid);
+    child->state = State::Dead;
+    child->parent_pid = NO_PID;
+}
 
 }
 
@@ -362,14 +394,28 @@ bool wait_for_child(Pid* out_pid, int* out_exit_code) {
             Task* child = find_by_pid(child_pid);
             if (child == nullptr) break;
             if (child->state == State::Zombie) {
-                if (out_pid != nullptr) *out_pid = child->pid;
-                if (out_exit_code != nullptr) *out_exit_code = child->exit_code;
-                remove_child(self, child->pid);
-                child->state = State::Dead;
-                child->parent_pid = NO_PID;
+                collect_zombie_child(self, child, out_pid, out_exit_code);
                 return true;
             }
             child_pid = child->next_sibling;
+        }
+        block_current();
+    }
+}
+
+bool wait_for_child_pid(Pid pid, Pid* out_pid, int* out_exit_code) {
+    Task* self = current();
+    if (self == nullptr || pid == NO_PID) return false;
+
+    Task* child = find_by_pid(pid);
+    if (child == nullptr || child->parent_pid != self->pid) return false;
+
+    for (;;) {
+        child = find_by_pid(pid);
+        if (child == nullptr || child->parent_pid != self->pid) return false;
+        if (child->state == State::Zombie) {
+            collect_zombie_child(self, child, out_pid, out_exit_code);
+            return true;
         }
         block_current();
     }
@@ -419,6 +465,8 @@ bool wait_for_child(Pid* out_pid, int* out_exit_code) {
             self->state = State::Dead;
             self->parent_pid = NO_PID;
         }
+        sync::task_exited(self);
+        syncobj::task_exited(self);
     }
 
     scheduler::reschedule();

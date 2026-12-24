@@ -1,5 +1,7 @@
 #include "keyboard.hpp"
+
 #include "../include/io.hpp"
+#include "task.hpp"
 
 namespace
 {
@@ -45,6 +47,41 @@ bool shift_down = false;
 bool caps_lock = false;
 bool extended_sequence = false;
 
+constexpr int READER_CAPACITY = 128;
+task::Pid readers[READER_CAPACITY] = {};
+int reader_count = 0;
+
+void add_reader(task::Pid pid) {
+    const uint64_t flags = task::irq_save();
+    bool present = false;
+    for (int i = 0; i < reader_count; ++i) {
+        if (readers[i] == pid) { present = true; break; }
+    }
+    if (!present && reader_count < READER_CAPACITY) {
+        readers[reader_count++] = pid;
+    }
+    task::irq_restore(flags);
+}
+
+void remove_reader(task::Pid pid) {
+    const uint64_t flags = task::irq_save();
+    for (int i = 0; i < reader_count; ++i) {
+        if (readers[i] == pid) {
+            readers[i] = readers[--reader_count];
+            break;
+        }
+    }
+    task::irq_restore(flags);
+}
+
+void wake_readers() {
+    const uint64_t flags = task::irq_save();
+    for (int i = 0; i < reader_count; ++i) {
+        task::unblock(readers[i]);
+    }
+    task::irq_restore(flags);
+}
+
 bool wait_for_input_empty() {
     for (uint32_t timeout = 0; timeout < 100000; ++timeout) {
         if ((io::inb(STATUS_PORT) & STATUS_INPUT_FULL) == 0) return true;
@@ -74,6 +111,7 @@ bool write_keyboard_data(uint8_t value) {
 void enqueue(char character) {
     const uint8_t next_head = static_cast<uint8_t>((queue_head + 1) % QUEUE_SIZE);
     if (next_head != queue_tail) { queue[queue_head] = character; queue_head = next_head; }
+    wake_readers();
 }
 
 char translate(uint8_t scancode) {
@@ -145,6 +183,44 @@ void poll() {
 
 void handle_irq() {
     poll();
+}
+
+size_t read_blocking(char* out, size_t max) {
+    if (max == 0) return 0;
+    task::Task* self = task::current();
+    if (self == nullptr) return 0;
+
+    add_reader(self->pid);
+    for (;;) {
+        const uint64_t flags = task::irq_save();
+        bool have_input = available();
+        if (have_input) {
+            task::irq_restore(flags);
+            break;
+        }
+        task::block_current();
+        task::irq_restore(flags);
+    }
+
+    size_t got = 0;
+    const uint64_t flags = task::irq_save();
+    while (got < max && available()) {
+        out[got++] = read_char();
+    }
+    task::irq_restore(flags);
+    remove_reader(self->pid);
+    return got;
+}
+
+bool read_for_shell(char* out) {
+    const uint64_t flags = task::irq_save();
+    bool ok = false;
+    if (reader_count == 0 && available()) {
+        *out = read_char();
+        ok = true;
+    }
+    task::irq_restore(flags);
+    return ok;
 }
 
 }

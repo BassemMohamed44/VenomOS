@@ -10,6 +10,7 @@
 #include "process.hpp"
 #include "ring3.hpp"
 #include "shell.hpp"
+#include "sync.hpp"
 #include "task.hpp"
 #include "usercopy.hpp"
 #include "vga.hpp"
@@ -106,6 +107,16 @@ extern "C" void kernel_main()
     }
     vga::set_color(vga::Color::White, vga::Color::Black);
 
+    vga::print("Sync primitives self-test: ");
+    if (sync::self_test()) {
+        vga::set_color(vga::Color::LightGreen, vga::Color::Black);
+        vga::print("PASS\n");
+    } else {
+        vga::set_color(vga::Color::LightRed, vga::Color::Black);
+        vga::print("FAIL\n");
+    }
+    vga::set_color(vga::Color::White, vga::Color::Black);
+
     vga::print("Ring 3 stack-selection self-test: ");
     if (ring3::self_test()) {
         vga::set_color(vga::Color::LightGreen, vga::Color::Black);
@@ -191,8 +202,9 @@ extern "C" void kernel_main()
 
         keyboard::poll();
         shell::tick();
-        while (keyboard::available()) {
-            shell::handle_char(keyboard::read_char());
+        char shell_char = 0;
+        while (keyboard::read_for_shell(&shell_char)) {
+            shell::handle_char(shell_char);
         }
     }
 }

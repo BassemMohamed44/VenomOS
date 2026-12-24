@@ -391,6 +391,55 @@ bool read(const char* name, void* buffer, size_t buffer_capacity, size_t* out_by
     return true;
 }
 
+bool read_at(const char* name, uint32_t offset, void* buffer, size_t buffer_capacity,
+             size_t* out_bytes_read) {
+    FileEntry* entry = find(name);
+    if (entry == nullptr) return false;
+
+    size_t bytes_read = 0;
+    if (offset >= entry->size_bytes || buffer_capacity == 0) {
+        if (out_bytes_read != nullptr) *out_bytes_read = 0;
+        return true;
+    }
+
+    size_t to_read = entry->size_bytes - offset;
+    if (to_read > buffer_capacity) to_read = buffer_capacity;
+
+    uint8_t* dest = reinterpret_cast<uint8_t*>(buffer);
+    uint8_t sector_buf[ata::SECTOR_SIZE];
+    const uint32_t first_sector = offset / ata::SECTOR_SIZE;
+    size_t sector_skip = offset % ata::SECTOR_SIZE;
+    uint32_t sector_index = 0;
+
+    for (int e = 0; e < entry->extent_count && bytes_read < to_read; ++e) {
+        const Extent& extent = entry->extents[e];
+        const uint32_t extent_end = sector_index + extent.block_count;
+        if (first_sector >= extent_end) {
+            sector_index = extent_end;
+            continue;
+        }
+        uint32_t first_block = 0;
+        if (first_sector > sector_index) first_block = first_sector - sector_index;
+        for (uint32_t i = first_block; i < extent.block_count && bytes_read < to_read; ++i) {
+            if (!ata::read_sectors(extent.start_lba + i, 1, sector_buf)) {
+                if (out_bytes_read != nullptr) *out_bytes_read = bytes_read;
+                return false;
+            }
+            size_t remaining = to_read - bytes_read;
+            size_t chunk = ata::SECTOR_SIZE - sector_skip;
+            if (chunk > remaining) chunk = remaining;
+            for (size_t b = 0; b < chunk; ++b) dest[b] = sector_buf[sector_skip + b];
+            dest += chunk;
+            bytes_read += chunk;
+            sector_skip = 0;
+        }
+        sector_index = extent_end;
+    }
+
+    if (out_bytes_read != nullptr) *out_bytes_read = bytes_read;
+    return true;
+}
+
 bool remove(const char* name) {
     FileEntry* entry = find(name);
     if (entry == nullptr) return false;

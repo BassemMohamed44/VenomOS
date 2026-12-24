@@ -2,6 +2,7 @@
 
 #include "elf.hpp"
 #include "fs.hpp"
+#include "heap.hpp"
 #include "paging.hpp"
 #include "pmm.hpp"
 #include "ring3.hpp"
@@ -29,8 +30,33 @@ void process_entry() {
     ring3::enter(self->user_entry, self->user_stack_top);
 }
 
+// Frees a heap buffer when the current scope ends. `start()` can be entered
+// from the shell and, through SYS_SPAWN, from a ring 3 process while the shell
+// is preempted inside it, so the load buffers must not be shared statics.
+struct ScopedFree {
+    void* ptr;
+    explicit ScopedFree(void* object) : ptr(object) {}
+    ~ScopedFree() {
+        if (ptr != nullptr) heap::kfree(ptr);
+    }
+    ScopedFree(const ScopedFree&) = delete;
+    ScopedFree& operator=(const ScopedFree&) = delete;
+};
+
+// Loading reads the disk through the ATA controller, which has no lock. Keep
+// interrupts off while a process image is loaded so the shell's `run` cannot
+// be preempted between ATA commands by a ring 3 `spawn` or `readfile` syscall.
+struct IrqGuard {
+    uint64_t flags;
+    IrqGuard() : flags(task::irq_save()) {}
+    ~IrqGuard() { task::irq_restore(flags); }
+    IrqGuard(const IrqGuard&) = delete;
+    IrqGuard& operator=(const IrqGuard&) = delete;
+};
+
 bool load_segments(const uint8_t* file_buffer, const elf::Elf64_Ehdr* header,
-                    const elf::Elf64_Phdr* phdrs, uint16_t phnum, uint64_t pml4) {
+                    const elf::Elf64_Phdr* phdrs, uint16_t phnum, uint64_t pml4,
+                    bool quiet) {
     for (uint16_t i = 0; i < phnum; ++i) {
         const elf::Elf64_Phdr& phdr = phdrs[i];
         if (phdr.p_type != elf::PT_LOAD) continue;
@@ -44,7 +70,7 @@ bool load_segments(const uint8_t* file_buffer, const elf::Elf64_Ehdr* header,
         for (uint64_t p = 0; p < page_count; ++p) {
             uintptr_t frame = pmm::alloc_frame();
             if (frame == 0) {
-                print_error("Out of physical memory while loading the process.\n");
+                if (!quiet) print_error("Out of physical memory while loading the process.\n");
                 return false;
             }
 
@@ -70,7 +96,7 @@ bool load_segments(const uint8_t* file_buffer, const elf::Elf64_Ehdr* header,
             if (!paging::map_page_in(pml4, frame_vaddr, frame, flags)) {
 
                 pmm::free_frame(frame);
-                print_error("Failed to map a segment of the process.\n");
+                if (!quiet) print_error("Failed to map a segment of the process.\n");
                 return false;
             }
         }
@@ -164,28 +190,39 @@ bool build_initial_stack(uint8_t* window, size_t window_size,
     return true;
 }
 
-bool run(const char* filename, int argc, const char* const* argv,
-         int envc, const char* const* envp) {
-    if (!fs::exists(filename)) {
-        print_error("File not found.\n");
+namespace {
+
+bool start(const char* filename, int argc, const char* const* argv,
+           int envc, const char* const* envp, bool quiet,
+           task::Pid* out_child_pid) {
+    IrqGuard irq_guard;
+
+    auto fail = [quiet](const char* message) {
+        if (!quiet) print_error(message);
         return false;
+    };
+
+    if (!fs::exists(filename)) {
+        return fail("File not found.\n");
     }
 
     int64_t size = fs::file_size(filename);
     if (size <= 0) {
-        print_error("Cannot run an empty file.\n");
-        return false;
+        return fail("Cannot run an empty file.\n");
     }
     if (static_cast<size_t>(size) > MAX_ELF_SIZE) {
-        print_error("File is too large to run (max 64KB).\n");
-        return false;
+        return fail("File is too large to run (max 64KB).\n");
     }
 
-    static uint8_t file_buffer[MAX_ELF_SIZE];
+    uint8_t* file_buffer = static_cast<uint8_t*>(heap::kmalloc(MAX_ELF_SIZE));
+    if (file_buffer == nullptr) {
+        return fail("Out of memory while loading the process.\n");
+    }
+    ScopedFree file_buffer_guard(file_buffer);
+
     size_t bytes_read = 0;
     if (!fs::read(filename, file_buffer, MAX_ELF_SIZE, &bytes_read) || bytes_read == 0) {
-        print_error("Failed to read the file.\n");
-        return false;
+        return fail("Failed to read the file.\n");
     }
 
     const elf::Elf64_Ehdr* header = nullptr;
@@ -194,21 +231,22 @@ bool run(const char* filename, int argc, const char* const* argv,
     const char* validation_error = nullptr;
 
     if (!elf::validate(file_buffer, bytes_read, &header, &phdrs, &phnum, &validation_error)) {
-        vga::set_color(vga::Color::LightRed, vga::Color::Black);
-        vga::print("Rejected: ");
-        vga::print(validation_error != nullptr ? validation_error : "unknown validation failure.");
-        vga::put_char('\n');
-        vga::set_color(vga::Color::White, vga::Color::Black);
+        if (!quiet) {
+            vga::set_color(vga::Color::LightRed, vga::Color::Black);
+            vga::print("Rejected: ");
+            vga::print(validation_error != nullptr ? validation_error : "unknown validation failure.");
+            vga::put_char('\n');
+            vga::set_color(vga::Color::White, vga::Color::Black);
+        }
         return false;
     }
 
     uint64_t pml4 = paging::create_address_space();
     if (pml4 == 0) {
-        print_error("Failed to create an address space (out of memory).\n");
-        return false;
+        return fail("Failed to create an address space (out of memory).\n");
     }
 
-    if (!load_segments(file_buffer, header, phdrs, phnum, pml4)) {
+    if (!load_segments(file_buffer, header, phdrs, phnum, pml4, quiet)) {
         paging::destroy_address_space(pml4);
         return false;
     }
@@ -216,12 +254,17 @@ bool run(const char* filename, int argc, const char* const* argv,
     const char* default_argv[1] = { filename };
     if (argc == 0) { argc = 1; argv = default_argv; }
 
-    static uint8_t stack_window[STACK_SIZE];
+    uint8_t* stack_window = static_cast<uint8_t*>(heap::kmalloc(STACK_SIZE));
+    if (stack_window == nullptr) {
+        paging::destroy_address_space(pml4);
+        return fail("Out of memory while loading the process.\n");
+    }
+    ScopedFree stack_window_guard(stack_window);
+
     uint64_t initial_sp = 0;
     if (!build_initial_stack(stack_window, STACK_SIZE, argc, argv, envc, envp, &initial_sp)) {
         paging::destroy_address_space(pml4);
-        print_error("Too many or too long arguments/environment strings for the process stack.\n");
-        return false;
+        return fail("Too many or too long arguments/environment strings for the process stack.\n");
     }
 
     bool stack_mapping_ok = true;
@@ -243,24 +286,35 @@ bool run(const char* filename, int argc, const char* const* argv,
     }
     if (!stack_mapping_ok) {
         paging::destroy_address_space(pml4);
-        print_error("Failed to map the process's stack.\n");
-        return false;
+        return fail("Failed to map the process's stack.\n");
     }
 
     if (paging::count_wx_pages(pml4) != 0) {
         paging::destroy_address_space(pml4);
-        print_error("Refusing to run: the process image would have writable+executable pages.\n");
-        return false;
+        return fail("Refusing to run: the process image would have writable+executable pages.\n");
     }
 
-    if (task::create_process(&process_entry, filename, pml4,
-                              header->e_entry, initial_sp) == nullptr) {
+    task::Task* child = task::create_process(&process_entry, filename, pml4,
+                                             header->e_entry, initial_sp);
+    if (child == nullptr) {
         paging::destroy_address_space(pml4);
-        print_error("Failed to create a task for this process (out of task slots or memory).\n");
-        return false;
+        return fail("Failed to create a task for this process (out of task slots or memory).\n");
     }
 
+    if (out_child_pid != nullptr) *out_child_pid = child->pid;
     return true;
+}
+
+}
+
+bool run(const char* filename, int argc, const char* const* argv,
+         int envc, const char* const* envp) {
+    return start(filename, argc, argv, envc, envp, false, nullptr);
+}
+
+bool spawn(const char* filename, int argc, const char* const* argv,
+           int envc, const char* const* envp, task::Pid* out_child_pid) {
+    return start(filename, argc, argv, envc, envp, true, out_child_pid);
 }
 
 bool self_test() {

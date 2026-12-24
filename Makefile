@@ -43,6 +43,9 @@ KERNEL_OBJS := \
 	$(BUILD_DIR)/process.o \
 	$(BUILD_DIR)/demo_hello_blob.o \
 	$(BUILD_DIR)/task.o \
+	$(BUILD_DIR)/sync.o \
+	$(BUILD_DIR)/fd.o \
+	$(BUILD_DIR)/syncobj.o \
 	$(BUILD_DIR)/scheduler.o \
 	$(BUILD_DIR)/task_stress.o \
 	$(BUILD_DIR)/task_switch_asm.o \
@@ -56,7 +59,7 @@ KERNEL_ELF := $(BUILD_DIR)/kernel.elf
 KERNEL_RAW := $(BUILD_DIR)/kernel_raw.bin
 KERNEL_BIN := $(BUILD_DIR)/kernel.bin
 
-.PHONY: all clean run run-headless check-clean test-fat32 test-faults
+.PHONY: all clean run run-headless check-clean test-fat32 test-faults test-spawn
 
 all: $(IMAGE)
 
@@ -84,7 +87,7 @@ $(STAGE2_BIN): $(STAGE2_SRC) $(BOOT_DIR)/print.asm $(BOOT_DIR)/a20.asm $(BOOT_DI
 $(BUILD_DIR)/kernel_entry.o: $(KERNEL_DIR)/kernel_entry.asm | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/kernel_entry.asm -o $(BUILD_DIR)/kernel_entry.o
 
-$(BUILD_DIR)/kernel.o: $(KERNEL_DIR)/kernel.cpp $(KERNEL_DIR)/kernel.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/ata.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/usercopy.hpp $(KERNEL_DIR)/ring3.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/kernel.o: $(KERNEL_DIR)/kernel.cpp $(KERNEL_DIR)/kernel.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/ata.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/usercopy.hpp $(KERNEL_DIR)/ring3.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/kernel.cpp -o $(BUILD_DIR)/kernel.o
 
 $(BUILD_DIR)/vga.o: $(KERNEL_DIR)/vga.cpp $(KERNEL_DIR)/vga.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
@@ -93,13 +96,13 @@ $(BUILD_DIR)/vga.o: $(KERNEL_DIR)/vga.cpp $(KERNEL_DIR)/vga.hpp $(INCLUDE_DIR)/i
 $(BUILD_DIR)/keyboard.o: $(KERNEL_DIR)/keyboard.cpp $(KERNEL_DIR)/keyboard.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/keyboard.cpp -o $(BUILD_DIR)/keyboard.o
 
-$(BUILD_DIR)/interrupts.o: $(KERNEL_DIR)/interrupts.cpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/usercopy.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/interrupts.cpp -o $(BUILD_DIR)/interrupts.o
+$(BUILD_DIR)/interrupts.o: $(KERNEL_DIR)/interrupts.cpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/fd.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/syncobj.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/usercopy.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/interrupts.cpp -o $(BUILD_DIR)/interrupts.o
 
 $(BUILD_DIR)/interrupts_asm.o: $(KERNEL_DIR)/interrupts.asm | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/interrupts.asm -o $(BUILD_DIR)/interrupts_asm.o
 
-$(BUILD_DIR)/shell.o: $(KERNEL_DIR)/shell.cpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/snake.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/shell.o: $(KERNEL_DIR)/shell.cpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/snake.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/shell.cpp -o $(BUILD_DIR)/shell.o
 
 $(BUILD_DIR)/snake.o: $(KERNEL_DIR)/snake.cpp $(KERNEL_DIR)/snake.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/vga.hpp | $(BUILD_DIR)
@@ -117,8 +120,17 @@ $(BUILD_DIR)/heap.o: $(KERNEL_DIR)/heap.cpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)
 $(BUILD_DIR)/ring3.o: $(KERNEL_DIR)/ring3.cpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/heap.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/ring3.cpp -o $(BUILD_DIR)/ring3.o
 
-$(BUILD_DIR)/task.o: $(KERNEL_DIR)/task.cpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/scheduler.hpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/task.cpp -o $(BUILD_DIR)/task.o
+$(BUILD_DIR)/task.o: $(KERNEL_DIR)/task.cpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/fd.hpp $(KERNEL_DIR)/syncobj.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/sync.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/task.cpp -o $(BUILD_DIR)/task.o
+
+$(BUILD_DIR)/sync.o: $(KERNEL_DIR)/sync.cpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/scheduler.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/sync.cpp -o $(BUILD_DIR)/sync.o
+
+$(BUILD_DIR)/fd.o: $(KERNEL_DIR)/fd.cpp $(KERNEL_DIR)/fd.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/task.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/fd.cpp -o $(BUILD_DIR)/fd.o
+
+$(BUILD_DIR)/syncobj.o: $(KERNEL_DIR)/syncobj.cpp $(KERNEL_DIR)/syncobj.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/task.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/syncobj.cpp -o $(BUILD_DIR)/syncobj.o
 
 $(BUILD_DIR)/task_stress.o: $(KERNEL_DIR)/task_stress.cpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/vga.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/task_stress.cpp -o $(BUILD_DIR)/task_stress.o
@@ -133,7 +145,7 @@ $(BUILD_DIR)/ata.o: $(KERNEL_DIR)/ata.cpp $(KERNEL_DIR)/ata.hpp $(INCLUDE_DIR)/i
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/ata.cpp -o $(BUILD_DIR)/ata.o
 
 $(BUILD_DIR)/fs.o: $(KERNEL_DIR)/fs.cpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/ata.hpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/fs.cpp -o $(BUILD_DIR)/fs.o
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/fs.cpp -o $(BUILD_DIR)/fs.o
 
 $(BUILD_DIR)/fat32.o: $(KERNEL_DIR)/fat32.cpp $(KERNEL_DIR)/fat32.hpp $(KERNEL_DIR)/ata.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/fat32.cpp -o $(BUILD_DIR)/fat32.o
@@ -156,7 +168,7 @@ $(BUILD_DIR)/stack_overflow_program.bin: $(KERNEL_DIR)/stack_overflow_program.as
 $(BUILD_DIR)/stack_overflow_program_blob.o: $(KERNEL_DIR)/stack_overflow_program_blob.asm $(BUILD_DIR)/stack_overflow_program.bin | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/stack_overflow_program_blob.asm -o $(BUILD_DIR)/stack_overflow_program_blob.o
 
-$(BUILD_DIR)/process.o: $(KERNEL_DIR)/process.cpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/elf.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/task.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/process.o: $(KERNEL_DIR)/process.cpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/elf.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/task.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/process.cpp -o $(BUILD_DIR)/process.o
 
 $(BUILD_DIR)/demo_elf_obj.o: $(KERNEL_DIR)/demo_elf.asm | $(BUILD_DIR)
@@ -223,3 +235,7 @@ test-fat32:
 # Boots QEMU with faulting ring 3 programs (needs qemu and python3).
 test-faults:
 	python3 tests/ring3_fault_test.py CXX="$(CXX)" LD="$(LD)" OBJCOPY="$(OBJCOPY)"
+
+# Boots QEMU with a ring 3 program that spawns a child (needs qemu and python3).
+test-spawn:
+	python3 tests/ring3_spawn_test.py CXX="$(CXX)" LD="$(LD)" OBJCOPY="$(OBJCOPY)"

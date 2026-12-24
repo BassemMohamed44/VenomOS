@@ -82,10 +82,10 @@ Everything boots directly from BIOS.
 
 - Preemptive, timer-driven round-robin scheduler
 - Full process control block: PID, parent/child links, 7-state lifecycle, exit codes
-- Synchronization primitives: FIFO `sync::Mutex` (recursive ownership, dead-owner hand-off, try-lock, timed lock), counting `sync::Semaphore` (try-take, timed take) and `sync::Condvar` (timed wait with full recursion-depth restore, signal, broadcast), exposed to ring 3 through a per-process handle table
+- Synchronization primitives: FIFO `sync::Mutex` (recursive ownership, dead-owner hand-off, try-lock, timed lock), counting `sync::Semaphore` (try-take, timed take), `sync::Condvar` (timed wait with full recursion-depth restore, signal, broadcast) and writer-preferring `sync::RwLock` (recursive readers/writers, timed locks, dead-owner cleanup), exposed to ring 3 through a per-process handle table
 - Zombie reaping (`wait`), sleeping, blocking, and an always-ready idle task
 - Ring 3 user mode with a TSS and a per-task kernel stack (`RSP0`)
-- `int 0x80` system call interface (21 syscalls; see [System Calls](#system-calls))
+- `int 0x80` system call interface (25 syscalls; see [System Calls](#system-calls))
 - Validated user-pointer access (`usercopy`) so user code cannot trick the kernel into reading arbitrary memory
 - Ring 3 faults (`#GP`, page faults, invalid opcode, divide error, debug traps, stack overflow into a guard page) terminate only the offending process
 
@@ -156,7 +156,7 @@ VenomOS
 │   ├── interrupts.*                   IDT, PIC, exceptions, syscalls
 │   ├── pmm.*, paging.*, heap.*        Physical, virtual and heap memory
 │   ├── task.*, scheduler.*, task_switch.asm   PCBs, lifecycle, scheduling
-│   ├── sync.*, syncobj.*              Kernel mutex/semaphore/condvar primitives and ring 3 sync handles
+│   ├── sync.*, syncobj.*              Kernel mutex/semaphore/condvar/rwlock primitives and ring 3 sync handles
 │   ├── fd.*                           Per-process file descriptor table
 │   ├── ring3.*, usercopy.*            User mode, TSS, safe user-memory access
 │   ├── ata.*, fs.*                    Disk driver and VenomFS
@@ -187,7 +187,7 @@ VenomOS
 | `meminfo` | Show physical frame usage and kernel heap usage |
 | `memtest` | Run a `kmalloc` / `kfree` allocate-write-verify-free test |
 | `tasks` | Spawn two preemptively scheduled counter tasks (screen rows 20 and 21); the shell stays usable |
-| `sync` | Run the kernel synchronization self-test: recursive mutex, contended counter, FIFO hand-off, zero-count semaphore, dead-owner hand-off, try/timed waits, condition variable wait/signal/broadcast and heap-leak check |
+| `sync` | Run the kernel synchronization self-test: recursive mutex, contended counter, FIFO hand-off, zero-count semaphore, dead-owner hand-off, try/timed waits, condition variable wait/signal/broadcast, read/write lock concurrency and heap-leak check |
 | `usermode` | Run the ring 3 demo as its own task: prints through a real syscall, then deliberately executes a privileged instruction and is terminated by the resulting `#GP` |
 | `stackoverflow` | Run a ring 3 task that overflows its stack into the guard page and is terminated |
 | `ls` | List files in VenomFS |
@@ -220,7 +220,7 @@ User programs enter the kernel with `int 0x80`. The syscall number goes in `rax`
 | 10 | `SYS_WAITPID` | `rdi` = child PID (0 = any child), `rsi` = `int*` exit-code out (0 = none) | Blocks until the child exits, reaps it, writes its exit code through the pointer, and returns the reaped PID, or `-1` |
 | 11 | `SYS_OPEN` | `rdi` = path, `rsi` = flags (must be 0) | Opens an existing file read-only in the lowest free descriptor from 3 to 7 and returns it, or `-1` |
 | 12 | `SYS_CLOSE` | `rdi` = fd | Closes a descriptor returned by `SYS_OPEN` and returns `0`, or `-1` (standard descriptors 0-2 cannot be closed) |
-| 13 | `SYS_SYNC_CREATE` | `rdi` = type (`1` mutex, `2` semaphore, `3` condvar), `rsi` = initial count for a semaphore | Creates a synchronization object and returns its handle (`0-7`), or `-1` |
+| 13 | `SYS_SYNC_CREATE` | `rdi` = type (`1` mutex, `2` semaphore, `3` condvar, `4` rwlock), `rsi` = initial count for a semaphore | Creates a synchronization object and returns its handle (`0-7`), or `-1` |
 | 14 | `SYS_SYNC_LOCK` | `rdi` = mutex handle, `rsi` = timeout ticks (`0` = try-lock, `-1` = wait forever) | Locks the mutex; returns `1` when acquired, `0` on busy/timed out, `-1` on error |
 | 15 | `SYS_SYNC_UNLOCK` | `rdi` = mutex handle | Unlocks a mutex owned by the caller and returns `0`, or `-1` |
 | 16 | `SYS_SYNC_TAKE` | `rdi` = semaphore handle, `rsi` = timeout ticks (`0` = try-take, `-1` = wait forever) | Takes a permit; returns `1` when acquired, `0` on timeout, `-1` on error |
@@ -229,6 +229,10 @@ User programs enter the kernel with `int 0x80`. The syscall number goes in `rax`
 | 19 | `SYS_SYNC_WAIT` | `rdi` = condvar handle, `rsi` = mutex handle, `rdx` = timeout ticks (`0` = immediate check, `-1` = wait forever) | Waits on the condvar while the caller owns the mutex; releases every recursion level and restores it before returning. Returns `1` when signalled, `0` on timeout, `-1` on error |
 | 20 | `SYS_SYNC_SIGNAL` | `rdi` = condvar handle | Wakes the oldest waiter and returns `0`, or `-1` |
 | 21 | `SYS_SYNC_BROADCAST` | `rdi` = condvar handle | Wakes every waiter and returns `0`, or `-1` |
+| 22 | `SYS_SYNC_READLOCK` | `rdi` = rwlock handle, `rsi` = timeout ticks (`0` = try, `-1` = wait forever) | Acquires a shared read lock; returns `1` when acquired, `0` on timeout, `-1` on error (a writer cannot take a read lock) |
+| 23 | `SYS_SYNC_WRITELOCK` | `rdi` = rwlock handle, `rsi` = timeout ticks (`0` = try, `-1` = wait forever) | Acquires an exclusive write lock; returns `1` when acquired, `0` on timeout, `-1` on error (a reader cannot upgrade) |
+| 24 | `SYS_SYNC_READUNLOCK` | `rdi` = rwlock handle | Releases one read hold and returns `0`, or `-1` if the caller held none |
+| 25 | `SYS_SYNC_WRITEUNLOCK` | `rdi` = rwlock handle | Releases one write hold and returns `0`, or `-1` if the caller is not the writer |
 
 Any other number returns `-1`.
 
@@ -285,7 +289,7 @@ User programs call `int 0x80` with the number in `rax` and arguments in `rdi`, `
 | 10 | waitpid | child pid (0 = any), int* exit code | reaped child PID, or -1; blocks until the child is reaped and writes its exit code to `*exit_code` |
 | 11 | open | path, flags (0 = read-only) | lowest free fd from 3 to 7, or -1 |
 | 12 | close | fd | 0, or -1; only descriptors returned by `open` may be closed |
-| 13 | sync_create | type (1 mutex, 2 semaphore, 3 condvar), initial | handle 0-7, or -1 |
+| 13 | sync_create | type (1 mutex, 2 semaphore, 3 condvar, 4 rwlock), initial | handle 0-7, or -1 |
 | 14 | sync_lock | handle, timeout ticks (0 = try, -1 = forever) | 1 acquired, 0 busy/timed out, -1 error |
 | 15 | sync_unlock | handle | 0, or -1; only the owner may unlock |
 | 16 | sync_take | handle, timeout ticks (0 = try, -1 = forever) | 1 acquired, 0 timed out, -1 error |
@@ -294,10 +298,14 @@ User programs call `int 0x80` with the number in `rax` and arguments in `rdi`, `
 | 19 | sync_wait | condvar handle, mutex handle, timeout ticks (0 = immediate, -1 = forever) | 1 signalled, 0 timed out, -1 error; caller must own the mutex |
 | 20 | sync_signal | condvar handle | 0, or -1; wakes the oldest waiter |
 | 21 | sync_broadcast | condvar handle | 0, or -1; wakes every waiter |
+| 22 | sync_readlock | rwlock handle, timeout ticks (0 = try, -1 = forever) | 1 acquired, 0 timed out, -1 error |
+| 23 | sync_writelock | rwlock handle, timeout ticks (0 = try, -1 = forever) | 1 acquired, 0 timed out, -1 error |
+| 24 | sync_readunlock | rwlock handle | 0, or -1; releases one read hold |
+| 25 | sync_writeunlock | rwlock handle | 0, or -1; only the writer may unlock |
 
 Each process has its own 8-entry descriptor table: `0` console input, `1`/`2` console output, and up to five read-only file descriptors with independent offsets. Descriptors are not inherited by children. Files are still read-only through descriptors; `write` and `readfile` remain path-based.
 
-Synchronization objects live in a global 16-object pool and are referenced through each process's 8-entry handle table. `spawn` children inherit the parent's handle slots (the same handle number refers to the same object across processes) and each holds its own reference; `sync_close` or process exit releases that reference, and the object is destroyed when its last reference goes away. Mutexes are recursive for their owner, have FIFO waiting, and are released to a waiter if the owner exits; semaphores are counting with FIFO waiters and a maximum initial count of 1,000,000. Condition variables have FIFO waiters; `sync_wait` requires the caller to own the mutex, releases all recursion levels, and reacquires the same depth before returning, while `sync_signal` wakes one waiter and `sync_broadcast` wakes all.
+Synchronization objects live in a global 16-object pool and are referenced through each process's 8-entry handle table. `spawn` children inherit the parent's handle slots (the same handle number refers to the same object across processes) and each holds its own reference; `sync_close` or process exit releases that reference, and the object is destroyed when its last reference goes away. Mutexes are recursive for their owner, have FIFO waiting, and are released to a waiter if the owner exits; semaphores are counting with FIFO waiters and a maximum initial count of 1,000,000. Condition variables have FIFO waiters; `sync_wait` requires the caller to own the mutex, releases all recursion levels, and reacquires the same depth before returning, while `sync_signal` wakes one waiter and `sync_broadcast` wakes all. Read/write locks allow concurrent recursive readers or one recursive writer, prefer a queued writer over new readers, and drop a dead task's read or write hold (handing the lock on); a task cannot take a read lock while writing and a reader cannot upgrade to a writer.
 
 # Run
 
@@ -337,9 +345,10 @@ The image is booted as an IDE hard disk. On the first boot of a fresh image the 
 | Per-process address spaces and process loading | Complete |
 | ELF64 loader with hardened validation (`W^X`, NX, bounds checks) | Complete |
 | Process lifecycle (PID, parent/child, states, exit codes, `wait`) | Complete |
-| Kernel synchronization primitives (`sync::Mutex`, `sync::Semaphore`, `sync::Condvar`) | Complete |
+| Kernel synchronization primitives (`sync::Mutex`, `sync::Semaphore`, `sync::Condvar`, `sync::RwLock`) | Complete |
 | Synchronization try-lock/timed waits and ring 3 handles (`sync_*` syscalls) | Complete |
 | Condition variables (kernel `sync::Condvar`, ring 3 `sync_wait`/`sync_signal`/`sync_broadcast`) | Complete |
+| Read/write locks (kernel `sync::RwLock`, ring 3 `sync_readlock`/`sync_writelock`/`sync_readunlock`/`sync_writeunlock`) | Complete |
 | Blocking keyboard input and per-process read-only file descriptors | Complete |
 | Syscall pointer validation (`usercopy`) | Complete |
 | Snake game | Complete (bonus) |
@@ -364,9 +373,9 @@ These describe the code as it is today.
 **Processes and scheduling**
 
 - Single CPU core. Round-robin only, with a switch every 5 timer ticks, 128 task slots, no priorities.
-- Mutexes support recursive locking, FIFO waiting, try-lock, timed lock and dead-owner hand-off; semaphores are counting with try-take and timed take; condition variables support timed wait, signal and broadcast. They are exposed to ring 3 through `sync_create`/`sync_lock`/`sync_unlock`/`sync_take`/`sync_release`/`sync_close`/`sync_wait`/`sync_signal`/`sync_broadcast`; wait timeouts are counted in scheduler ticks, and there is no read/write lock yet.
+- Mutexes support recursive locking, FIFO waiting, try-lock, timed lock and dead-owner hand-off; semaphores are counting with try-take and timed take; condition variables support timed wait, signal and broadcast; read/write locks support concurrent recursive readers, one recursive writer, writer preference, timed locks and dead-holder cleanup (without upgrading a reader to a writer). They are exposed to ring 3 through `sync_create`/`sync_lock`/`sync_unlock`/`sync_take`/`sync_release`/`sync_close`/`sync_wait`/`sync_signal`/`sync_broadcast`/`sync_readlock`/`sync_writelock`/`sync_readunlock`/`sync_writeunlock`; wait timeouts are counted in scheduler ticks.
 - Ring 3 programs can pass arguments and environment to `spawn` (16 arguments / 8 strings, 31 characters each) and reap a child with `waitpid`. A child that is never reaped stays a zombie until its parent exits (then `init` reaps it). The shell's `wait` reaps any child rather than a specific PID.
-- Twenty-one syscalls exist (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`). Console reads block until a key arrives; shell input consumption pauses while a ring 3 reader is waiting so keys are not stolen. Each process has up to five read-only file descriptors with independent sequential offsets; descriptors are not inherited and there is no write, seek or directory descriptor. Synchronization objects come from a global pool of 16 objects; each process holds up to 8 sync handles, inherited across `spawn`.
+- Twenty-five syscalls exist (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`, `sync_readlock`, `sync_writelock`, `sync_readunlock`, `sync_writeunlock`). Console reads block until a key arrives; shell input consumption pauses while a ring 3 reader is waiting so keys are not stolen. Each process has up to five read-only file descriptors with independent sequential offsets; descriptors are not inherited and there is no write, seek or directory descriptor. Synchronization objects come from a global pool of 16 objects; each process holds up to 8 sync handles, inherited across `spawn`.
 - Executables must be static `ET_EXEC` ELF64 files: no PIE, no dynamic linking, at most 64 KiB, at most 16 `PT_LOAD` segments, and a fixed 16 KiB user stack with a guard page.
 - A fault in ring 3 terminates that process with exit code `-1`. A CPU exception in the kernel itself halts the machine.
 

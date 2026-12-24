@@ -60,6 +60,10 @@ constexpr uint64_t SYS_SYNC_CLOSE = 18;  // (handle) -> 0, or -1. Releases this 
 constexpr uint64_t SYS_SYNC_WAIT = 19;   // (cond, mutex, timeout) -> 1 signalled, 0 timed out, -1 error.
 constexpr uint64_t SYS_SYNC_SIGNAL = 20; // (handle) -> 0, or -1.
 constexpr uint64_t SYS_SYNC_BROADCAST = 21; // (handle) -> 0, or -1.
+constexpr uint64_t SYS_SYNC_READLOCK = 22;  // (handle, timeout) -> 1 acquired, 0 timed out, -1 error.
+constexpr uint64_t SYS_SYNC_WRITELOCK = 23; // (handle, timeout) -> 1 acquired, 0 timed out, -1 error.
+constexpr uint64_t SYS_SYNC_READUNLOCK = 24; // (handle) -> 0, or -1.
+constexpr uint64_t SYS_SYNC_WRITEUNLOCK = 25; // (handle) -> 0, or -1.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -342,6 +346,24 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
         }
         case SYS_SYNC_BROADCAST: {
             frame->rax = static_cast<uint64_t>(syncobj::broadcast(task::current(), frame->rdi));
+            break;
+        }
+        case SYS_SYNC_READLOCK: {
+            frame->rax = static_cast<uint64_t>(syncobj::read_lock(
+                task::current(), frame->rdi, frame->rsi));
+            break;
+        }
+        case SYS_SYNC_WRITELOCK: {
+            frame->rax = static_cast<uint64_t>(syncobj::write_lock(
+                task::current(), frame->rdi, frame->rsi));
+            break;
+        }
+        case SYS_SYNC_READUNLOCK: {
+            frame->rax = static_cast<uint64_t>(syncobj::read_unlock(task::current(), frame->rdi));
+            break;
+        }
+        case SYS_SYNC_WRITEUNLOCK: {
+            frame->rax = static_cast<uint64_t>(syncobj::write_unlock(task::current(), frame->rdi));
             break;
         }
         case SYS_FILESIZE: {
@@ -635,6 +657,77 @@ bool syscall_self_test() {
     f = {};
     f.rax = SYS_SYNC_CLOSE;
     f.rdi = cond_h;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_SYNC_READLOCK;  // unknown rwlock handle is rejected
+    f.rdi = 99;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_WRITELOCK;  // unknown rwlock handle is rejected
+    f.rdi = 99;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_CREATE;   // rwlock creation round-trip
+    f.rdi = 4;
+    handle_syscall(&f);
+    const uint64_t rw_h = f.rax;
+    ok = ok && rw_h != SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_WRITELOCK;
+    f.rdi = rw_h;
+    f.rsi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == 1;
+
+    f = {};
+    f.rax = SYS_SYNC_READLOCK;  // writer may not take a read lock
+    f.rdi = rw_h;
+    f.rsi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_READUNLOCK;  // caller holds no read lock
+    f.rdi = rw_h;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_WRITEUNLOCK;
+    f.rdi = rw_h;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_SYNC_READLOCK;
+    f.rdi = rw_h;
+    f.rsi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == 1;
+
+    f = {};
+    f.rax = SYS_SYNC_WRITELOCK;  // reader may not upgrade to writer
+    f.rdi = rw_h;
+    f.rsi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SYNC_READUNLOCK;
+    f.rdi = rw_h;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_SYNC_CLOSE;
+    f.rdi = rw_h;
     handle_syscall(&f);
     ok = ok && f.rax == 0;
 

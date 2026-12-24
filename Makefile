@@ -112,7 +112,7 @@ $(BUILD_DIR)/pmm.o: $(KERNEL_DIR)/pmm.cpp $(KERNEL_DIR)/pmm.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/pmm.cpp -o $(BUILD_DIR)/pmm.o
 
 $(BUILD_DIR)/paging.o: $(KERNEL_DIR)/paging.cpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/pmm.hpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/paging.cpp -o $(BUILD_DIR)/paging.o
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/paging.cpp -o $(BUILD_DIR)/paging.o
 
 $(BUILD_DIR)/heap.o: $(KERNEL_DIR)/heap.cpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/pmm.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/heap.cpp -o $(BUILD_DIR)/heap.o

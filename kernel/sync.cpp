@@ -11,6 +11,7 @@ namespace {
 struct WaitNode {
     WaitNode* next;
     task::Pid pid;
+    int count;            // active reader holds (reader entries only)
     bool granted;
 };
 
@@ -19,6 +20,7 @@ enum TrackedKind : uint8_t {
     TRACKED_MUTEX = 1,
     TRACKED_SEMAPHORE = 2,
     TRACKED_CONDVAR = 3,
+    TRACKED_RWLOCK = 4,
 };
 struct Tracked {
     void* obj;
@@ -59,6 +61,7 @@ WaitNode* alloc_node(task::Pid pid) {
     if (n == nullptr) return nullptr;
     n->next = nullptr;
     n->pid = pid;
+    n->count = 0;
     n->granted = false;
     return n;
 }
@@ -112,6 +115,59 @@ void drop_pid(void** head, int* count, task::Pid pid) {
         } else {
             pp = &n->next;
         }
+    }
+}
+
+WaitNode* find_reader(void* head, task::Pid pid) {
+    WaitNode* n = static_cast<WaitNode*>(head);
+    while (n != nullptr) {
+        if (n->pid == pid) return n;
+        n = n->next;
+    }
+    return nullptr;
+}
+
+// Drops an active reader entry for `pid`, subtracting its recursion count.
+bool drop_active_reader(RwLock& rw, task::Pid pid) {
+    WaitNode** pp = reinterpret_cast<WaitNode**>(&rw.reader_nodes);
+    while (*pp != nullptr) {
+        WaitNode* n = *pp;
+        if (n->pid == pid) {
+            *pp = n->next;
+            rw.readers -= n->count;
+            heap::kfree(n);
+            return true;
+        }
+        pp = &n->next;
+    }
+    return false;
+}
+
+// Grants eligible waiters (interrupts must be disabled). Writer-preference:
+// a waiting writer gets the lock once readers drain before any new reader;
+// otherwise all queued readers are admitted together.
+void grant_rw_waiters(RwLock& rw) {
+    if (rw.writer != task::NO_PID) return;
+    if (rw.waiting_writers > 0) {
+        if (rw.readers != 0) return;
+        WaitNode* n = pop_oldest(&rw.write_waiters, &rw.waiting_writers);
+        if (n != nullptr) {
+            rw.writer = n->pid;
+            rw.write_depth = 1;
+            n->granted = true;
+            task::unblock(n->pid);
+        }
+        return;
+    }
+    for (;;) {
+        WaitNode* n = pop_oldest(&rw.read_waiters, &rw.waiting_readers);
+        if (n == nullptr) return;
+        n->next = static_cast<WaitNode*>(rw.reader_nodes);
+        rw.reader_nodes = n;
+        n->count = 1;
+        ++rw.readers;
+        n->granted = true;
+        task::unblock(n->pid);
     }
 }
 
@@ -498,6 +554,232 @@ void Condvar::broadcast() {
     }
 }
 
+RwLock::RwLock()
+    : writer(task::NO_PID), write_depth(0), readers(0), reader_nodes(nullptr),
+      read_waiters(nullptr), waiting_readers(0), write_waiters(nullptr), waiting_writers(0) {
+    track(this, TRACKED_RWLOCK);
+}
+
+RwLock::~RwLock() {
+    untrack(this);
+}
+
+bool RwLock::holds_read(task::Pid pid) const {
+    uint64_t flags = task::irq_save();
+    const bool found = find_reader(reader_nodes, pid) != nullptr;
+    task::irq_restore(flags);
+    return found;
+}
+
+bool RwLock::read_try_lock() {
+    task::Task* self = task::current();
+    if (self == nullptr) return false;
+    uint64_t flags = task::irq_save();
+    WaitNode* existing = find_reader(reader_nodes, self->pid);
+    if (existing != nullptr) {
+        ++existing->count;
+        ++readers;
+        task::irq_restore(flags);
+        return true;
+    }
+    if (writer != task::NO_PID || waiting_writers > 0) {
+        task::irq_restore(flags);
+        return false;
+    }
+    WaitNode* node = alloc_node(self->pid);
+    if (node == nullptr) {
+        task::irq_restore(flags);
+        return false;
+    }
+    node->count = 1;
+    node->next = static_cast<WaitNode*>(reader_nodes);
+    reader_nodes = node;
+    ++readers;
+    task::irq_restore(flags);
+    return true;
+}
+
+bool RwLock::read_lock_timeout(uint64_t timeout_ticks) {
+    if (timeout_ticks == 0) return read_try_lock();
+    task::Task* self = task::current();
+    if (self == nullptr) return false;
+    const bool infinite = (timeout_ticks == ~0ull);
+    const uint64_t deadline = infinite ? 0 : interrupts::ticks() + timeout_ticks;
+    uint64_t flags = task::irq_save();
+    WaitNode* existing = find_reader(reader_nodes, self->pid);
+    if (existing != nullptr) {
+        ++existing->count;
+        ++readers;
+        task::irq_restore(flags);
+        return true;
+    }
+    if (writer == self->pid) {
+        task::irq_restore(flags);
+        return false;
+    }
+    if (writer == task::NO_PID && waiting_writers == 0) {
+        WaitNode* node = alloc_node(self->pid);
+        if (node == nullptr) {
+            task::irq_restore(flags);
+            return false;
+        }
+        node->count = 1;
+        node->next = static_cast<WaitNode*>(reader_nodes);
+        reader_nodes = node;
+        ++readers;
+        task::irq_restore(flags);
+        return true;
+    }
+    WaitNode* node = alloc_node(self->pid);
+    if (node == nullptr) {
+        task::irq_restore(flags);
+        return false;
+    }
+    append_node(&read_waiters, &waiting_readers, node);
+    for (;;) {
+        if (node->granted) {
+            self->wait_deadline = 0;
+            task::irq_restore(flags);
+            return true;
+        }
+        if (!infinite && interrupts::ticks() >= deadline) {
+            remove_node(&read_waiters, &waiting_readers, node);
+            heap::kfree(node);
+            self->wait_deadline = 0;
+            task::irq_restore(flags);
+            return false;
+        }
+        self->wait_deadline = infinite ? 0 : deadline;
+        self->state = task::State::Blocked;
+        task::irq_restore(flags);
+        scheduler::reschedule();
+        flags = task::irq_save();
+    }
+}
+
+void RwLock::read_lock() {
+    read_lock_timeout(~0ull);
+}
+
+bool RwLock::read_unlock() {
+    task::Task* self = task::current();
+    if (self == nullptr) return false;
+    uint64_t flags = task::irq_save();
+    WaitNode** pp = reinterpret_cast<WaitNode**>(&reader_nodes);
+    while (*pp != nullptr) {
+        WaitNode* node = *pp;
+        if (node->pid == self->pid) {
+            --node->count;
+            --readers;
+            if (node->count == 0) {
+                *pp = node->next;
+                heap::kfree(node);
+            }
+            if (readers == 0 && writer == task::NO_PID) grant_rw_waiters(*this);
+            task::irq_restore(flags);
+            return true;
+        }
+        pp = &node->next;
+    }
+    task::irq_restore(flags);
+    return false;
+}
+
+bool RwLock::write_try_lock() {
+    task::Task* self = task::current();
+    if (self == nullptr) return false;
+    uint64_t flags = task::irq_save();
+    if (writer == self->pid) {
+        ++write_depth;
+        task::irq_restore(flags);
+        return true;
+    }
+    if (writer == task::NO_PID && readers == 0 && waiting_writers == 0) {
+        writer = self->pid;
+        write_depth = 1;
+        task::irq_restore(flags);
+        return true;
+    }
+    task::irq_restore(flags);
+    return false;
+}
+
+bool RwLock::write_lock_timeout(uint64_t timeout_ticks) {
+    if (timeout_ticks == 0) return write_try_lock();
+    task::Task* self = task::current();
+    if (self == nullptr) return false;
+    const bool infinite = (timeout_ticks == ~0ull);
+    const uint64_t deadline = infinite ? 0 : interrupts::ticks() + timeout_ticks;
+    WaitNode* node = nullptr;
+    uint64_t flags = task::irq_save();
+    for (;;) {
+        if (node != nullptr && node->granted) {
+            self->wait_deadline = 0;
+            heap::kfree(node);
+            task::irq_restore(flags);
+            return true;
+        }
+        if (writer == self->pid) {
+            ++write_depth;
+            task::irq_restore(flags);
+            return true;
+        }
+        if (node == nullptr && writer == task::NO_PID && readers == 0 && waiting_writers == 0) {
+            writer = self->pid;
+            write_depth = 1;
+            task::irq_restore(flags);
+            return true;
+        }
+        if (node == nullptr) {
+            node = alloc_node(self->pid);
+            if (node == nullptr) {
+                task::irq_restore(flags);
+                scheduler::yield();
+                flags = task::irq_save();
+                continue;
+            }
+            append_node(&write_waiters, &waiting_writers, node);
+        }
+        if (!infinite && interrupts::ticks() >= deadline) {
+            remove_node(&write_waiters, &waiting_writers, node);
+            heap::kfree(node);
+            self->wait_deadline = 0;
+            if (writer == task::NO_PID) grant_rw_waiters(*this);
+            task::irq_restore(flags);
+            return false;
+        }
+        self->wait_deadline = infinite ? 0 : deadline;
+        self->state = task::State::Blocked;
+        task::irq_restore(flags);
+        scheduler::reschedule();
+        flags = task::irq_save();
+    }
+}
+
+void RwLock::write_lock() {
+    write_lock_timeout(~0ull);
+}
+
+bool RwLock::write_unlock() {
+    task::Task* self = task::current();
+    if (self == nullptr) return false;
+    uint64_t flags = task::irq_save();
+    if (writer != self->pid) {
+        task::irq_restore(flags);
+        return false;
+    }
+    if (write_depth > 1) {
+        --write_depth;
+        task::irq_restore(flags);
+        return true;
+    }
+    writer = task::NO_PID;
+    write_depth = 0;
+    grant_rw_waiters(*this);
+    task::irq_restore(flags);
+    return true;
+}
+
 void task_exited(task::Task* dead) {
     if (dead == nullptr) return;
     const task::Pid pid = dead->pid;
@@ -524,6 +806,16 @@ void task_exited(task::Task* dead) {
         } else if (tracked[i].kind == TRACKED_CONDVAR) {
             Condvar* c = static_cast<Condvar*>(tracked[i].obj);
             drop_pid(&c->waiters, &c->waiting, pid);
+        } else if (tracked[i].kind == TRACKED_RWLOCK) {
+            RwLock* rw = static_cast<RwLock*>(tracked[i].obj);
+            drop_pid(&rw->write_waiters, &rw->waiting_writers, pid);
+            drop_pid(&rw->read_waiters, &rw->waiting_readers, pid);
+            drop_active_reader(*rw, pid);
+            if (rw->writer == pid) {
+                rw->writer = task::NO_PID;
+                rw->write_depth = 0;
+            }
+            if (rw->writer == task::NO_PID) grant_rw_waiters(*rw);
         }
     }
 }
@@ -618,6 +910,40 @@ void condvar_worker() {
     if (woken) ++g_cv_woken;
     g_cv_mutex->unlock();
     g_cv_mutex->unlock();
+    task::exit_current(0);
+}
+
+RwLock* g_rw = nullptr;
+volatile uint64_t g_rw_timeout = 0;
+volatile int g_rw_result = 0;
+volatile int g_rw_entered = 0;
+volatile int g_rw_release = 0;
+
+void rw_reader_worker() {
+    if (!g_rw->read_lock_timeout(200)) {
+        g_rw_result = 2;
+        task::exit_current(0);
+    }
+    ++g_rw_entered;
+    while (!g_rw_release) scheduler::yield();
+    if (!g_rw->read_unlock()) g_rw_result = 3;
+    task::exit_current(0);
+}
+
+void rw_writer_worker() {
+    if (g_rw->write_lock_timeout(g_rw_timeout)) {
+        g_rw_result = 1;
+        if (!g_rw->write_unlock()) g_rw_result = 3;
+    } else {
+        g_rw_result = 2;
+    }
+    task::exit_current(0);
+}
+
+void rw_dead_writer_worker() {
+    g_rw->write_lock();
+    g_rw_entered = 1;
+    while (!g_rw_release) scheduler::yield();
     task::exit_current(0);
 }
 
@@ -916,7 +1242,74 @@ bool self_test() {
             m.owner != task::NO_PID || cv.waiting != 0) return false;
     }
 
-    // (j) waiter/free nodes and child stacks all returned to the heap.
+    // (k) read/write lock: recursive read/write, timeout, concurrent readers,
+    // writer preference and dead-writer hand-off.
+    {
+        RwLock rw;
+        if (!rw.read_try_lock() || !rw.read_lock_timeout(0)) return false;
+        if (rw.readers != 2 || rw.write_try_lock()) return false;
+        if (!rw.read_unlock() || !rw.read_unlock() || rw.read_unlock()) return false;
+        if (!rw.write_try_lock() || !rw.write_try_lock() || rw.write_depth != 2) return false;
+        if (rw.read_try_lock()) return false;
+        if (!rw.write_unlock() || rw.writer != self->pid || rw.write_depth != 1) return false;
+        if (!rw.write_unlock() || rw.writer != task::NO_PID || rw.write_depth != 0) return false;
+        if (rw.write_unlock()) return false;
+
+        g_rw = &rw;
+        g_rw_release = 0;
+        g_rw_entered = 0;
+        g_rw_result = 0;
+        rw.write_lock();
+        task::Pid p1 = task::NO_PID, p2 = task::NO_PID;
+        if (!spawn(&rw_reader_worker, "sync-rw", &p1)) return false;
+        if (!spawn(&rw_reader_worker, "sync-rw", &p2)) return false;
+        if (!await_state(p1, task::State::Blocked, 100)) return false;
+        if (!await_state(p2, task::State::Blocked, 100)) return false;
+        if (rw.waiting_readers != 2 || rw.readers != 0) return false;
+        rw.write_unlock();
+        if (!await_int(&g_rw_entered, 2, 150)) return false;
+        if (rw.readers != 2 || rw.writer != task::NO_PID || rw.write_try_lock()) return false;
+        g_rw_release = 1;
+        if (!reap(p1) || !reap(p2)) return false;
+        if (rw.readers != 0 || rw.reader_nodes != nullptr || g_rw_result != 0) return false;
+
+        rw.read_lock();
+        g_rw_timeout = 8;
+        g_rw_result = 0;
+        task::Pid pw = task::NO_PID;
+        if (!spawn(&rw_writer_worker, "sync-rw", &pw)) return false;
+        if (!await_int(&g_rw_result, 2, 100)) return false;
+        if (!reap(pw)) return false;
+        if (rw.writer != task::NO_PID || rw.waiting_writers != 0 || rw.readers != 1) return false;
+        rw.read_unlock();
+
+        rw.read_lock();
+        g_rw_timeout = 200;
+        g_rw_result = 0;
+        pw = task::NO_PID;
+        if (!spawn(&rw_writer_worker, "sync-rw", &pw)) return false;
+        if (!await_state(pw, task::State::Blocked, 100)) return false;
+        if (rw.waiting_writers != 1) return false;
+        rw.read_unlock();
+        if (!await_int(&g_rw_result, 1, 100)) return false;
+        if (!reap(pw)) return false;
+        if (rw.writer != task::NO_PID || rw.write_depth != 0 || rw.readers != 0) return false;
+
+        g_rw_release = 0;
+        g_rw_entered = 0;
+        task::Pid pd = task::NO_PID;
+        if (!spawn(&rw_dead_writer_worker, "sync-rw", &pd)) return false;
+        if (!await_int(&g_rw_entered, 1, 100)) return false;
+        g_rw_release = 1;
+        rw.write_lock();
+        if (rw.writer != self->pid || rw.write_depth != 1) return false;
+        if (!rw.write_unlock()) return false;
+        if (!reap(pd)) return false;
+        if (rw.writer != task::NO_PID || rw.readers != 0) return false;
+        g_rw = nullptr;
+    }
+
+    // (l) waiter/free nodes and child stacks all returned to the heap.
     if (!settle_heap(heap_before)) return false;
 
     return true;

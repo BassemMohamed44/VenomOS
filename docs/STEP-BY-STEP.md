@@ -22,7 +22,8 @@ parent/child, real state machine, exit codes), Phase C (ring 3
 synchronization primitives: `sync::Mutex` / `sync::Semaphore`), Phase E
 (blocking console input and per-process read-only file descriptors), Phase F
 (synchronization try-lock/timed waits and ring 3 sync handle syscalls), Phase G
-(condition variables: kernel `sync::Condvar` and ring 3 `sync_wait`/`sync_signal`/`sync_broadcast`),
+(condition variables: kernel `sync::Condvar` and ring 3 `sync_wait`/`sync_signal`/`sync_broadcast`), Phase H
+(read/write locks: kernel `sync::RwLock` and ring 3 `sync_readlock`/`sync_writelock`/`sync_readunlock`/`sync_writeunlock`),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -821,6 +822,79 @@ dropped synthetic keystroke), `tests/ring3_spawn_test.py` and
 `tests/ring3_fault_test.py` (7/7) all passed. Raw kernel is 110,744 of
 114,688 bytes (`.text` ends at 0x113a77 before `.rodata` at 0x114000).
 
+## Phase H — Read/Write Locks
+
+Implemented as two sub-stages and verified in QEMU.
+
+### Phase H.1 — Kernel `sync::RwLock`
+
+- `sync::RwLock` added in `kernel/sync.hpp` / `kernel/sync.cpp`: a
+  writer-preferring reader/writer lock. Readers are recursive per task:
+  each task has a heap-allocated reader entry with a recursion count and the
+  lock tracks an active `readers` total; one writer is allowed and its
+  `write_depth` is recursive. A queued writer blocks new readers; a writer
+  cannot take a read lock and a reader cannot upgrade to a writer.
+- API: `read_lock()`, `read_try_lock()`, `read_lock_timeout(ticks)`,
+  `read_unlock()`, `write_lock()`, `write_try_lock()`,
+  `write_lock_timeout(ticks)`, `write_unlock()`, and `holds_read(pid)`.
+  Timeouts are scheduler ticks, `0` tries without blocking and `~0ull`
+  blocks forever. `read_waiters` / `write_waiters` are FIFO waiter lists;
+  when a reader is granted, its queued `WaitNode` becomes its active reader
+  entry (`count = 1`), avoiding a second allocation.
+- `sync::task_exited()` drops a dead task's queued read/write waiters,
+  active reader hold (subtracting its count) and writer ownership, then
+  grants eligible waiters to live tasks. The locked-primitive registry gained
+  `TRACKED_RWLOCK`.
+- `sync::self_test()` gained section (k): recursive read and write
+  acquisition, try-lock contention, two concurrent reader tasks, writer
+  timeout while a reader holds the lock, writer hand-off after the reader
+  unlocks, and dead-writer hand-off; the heap check moved to (l).
+- **Build size**: adding the rwlock code pushed `.text` past the `.rodata`
+  page, so `kernel/paging.cpp` is now compiled with `-Os` in the `Makefile`.
+  Raw kernel is 110,744 of 114,688 bytes (`.text` ends at 0x113b37 before
+  `.rodata` at 0x114000).
+
+### Phase H.2 — Ring 3 rwlock handles and syscalls
+
+- `kernel/syncobj.*`: `TYPE_RWLOCK = 4`; placement-new/destroy of
+  `sync::RwLock` in the existing 64-byte, 16-slot object pool. New API:
+  `read_lock(owner, handle, timeout_ticks)`, `write_lock(...)`,
+  `read_unlock(owner, handle)`, `write_unlock(owner, handle)`. Lock calls
+  return `1` acquired, `0` timed out, `-1` error; a writer taking a read
+  lock or a reader upgrading to a writer fails with `-1`. Unlocks return
+  `0` or `-1`.
+- Four syscalls added in `kernel/interrupts.cpp`: `SYS_SYNC_READLOCK` (22:
+  `rdi` handle, `rsi` timeout), `SYS_SYNC_WRITELOCK` (23),
+  `SYS_SYNC_READUNLOCK` (24: `rdi` handle), `SYS_SYNC_WRITEUNLOCK` (25).
+  The boot syscall self-test adds rejected unknown rwlock handles, a
+  writer taking a read lock, a reader holding no read lock, a reader
+  upgrading to a writer, and a create/write-lock/read-reject/close round-trip.
+- New `tests/ring3_rwlock_test.py` injects a parent/child program:
+  - parent creates rwlock handle 0 and read/gate semaphores handles 1/2;
+    rejects unknown handles, wrong object types, unlock without holding a
+    lock, and double unlock;
+  - checks recursive read and writer locks, rejected reader-to-writer
+    upgrade and writer-to-reader downgrade;
+  - holds a read lock, spawns writer child `w` and waits on a ready semaphore
+    until the writer has timed out (4 ticks) against the read lock, then
+    releases the read lock and reaps exit code 42;
+  - takes a write lock, spawns two reader children `h` (blocked while the
+    write lock is held), releases it, confirms a try write-lock fails while
+    both readers hold read locks, joins as a reader itself, then opens the
+    gate semaphore for both children and reaps them with exit code 42;
+  - confirms the write lock succeeds once all readers are gone, closes all
+    handles and checks double-close/out-of-range errors, printing
+    `RWLOCKPASS`.
+- The test passed in QEMU (`PASS  ring3-rwlock`).
+
+### Verified end-to-end
+`tests/ring3_rwlock_test.py` passed with `RWLOCKPASS`; regression runs
+`tests/ring3_condvar_test.py`, `tests/ring3_sync_api_test.py`,
+`tests/ring3_fd_test.py`, `tests/ring3_input_test.py`,
+`tests/ring3_sync_test.py`, `tests/ring3_spawn_test.py` and
+`tests/ring3_fault_test.py` all passed. Raw kernel is 110,744 of 114,688
+bytes (`.text` ends at 0x113b37 before `.rodata` at 0x114000).
+
 ## Folder structure
 ```
 VenomOS/
@@ -982,8 +1056,7 @@ shell task itself to sleep for real, ~18 ticks/second), **`sync`**
 ## Next phase ideas (not started)
 Dynamic linking/PIE support, a host-side tool for putting
 programs on the disk image, or growing VenomFS toward directories and
-chained allocation beyond 4 extents per file; read/write locks on top of
-the sync handle layer.
+chained allocation beyond 4 extents per file.
 
 NX enforcement and syscall pointer validation, which earlier versions
 of this list named, are done. See [ROADMAP.md](ROADMAP.md) for the

@@ -15,6 +15,7 @@ constexpr uint32_t EMPTY_REF = 0xFFFFFFFFu;
 constexpr uint64_t TYPE_MUTEX = 1;
 constexpr uint64_t TYPE_SEMAPHORE = 2;
 constexpr uint64_t TYPE_CONDVAR = 3;
+constexpr uint64_t TYPE_RWLOCK = 4;
 
 // Timeout values accepted by lock() and take(): 0 tries immediately,
 // ~0ull blocks until acquired, anything else waits that many timer ticks.
@@ -48,6 +49,15 @@ int64_t wait(task::Task* owner, uint64_t cond_handle, uint64_t mutex_handle,
              uint64_t timeout_ticks);
 int64_t signal(task::Task* owner, uint64_t handle);
 int64_t broadcast(task::Task* owner, uint64_t handle);
+
+// Read/write lock operations. read_lock/write_lock return 1 acquired
+// (including recursive writer/reader acquisition), 0 timed out, -1 error.
+// A writer cannot take a read lock and a reader cannot upgrade to writer
+// (both return -1). read_unlock/write_unlock return 0 or -1.
+int64_t read_lock(task::Task* owner, uint64_t handle, uint64_t timeout_ticks);
+int64_t write_lock(task::Task* owner, uint64_t handle, uint64_t timeout_ticks);
+int64_t read_unlock(task::Task* owner, uint64_t handle);
+int64_t write_unlock(task::Task* owner, uint64_t handle);
 
 // Closes the caller's handle slot; destroys the object when the last
 // reference is gone. Returns 0 or -1.

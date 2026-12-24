@@ -23,6 +23,7 @@ struct Slot {
 static_assert(sizeof(sync::Mutex) <= sizeof(Slot::storage), "Mutex no longer fits in sync slot storage");
 static_assert(sizeof(sync::Semaphore) <= sizeof(Slot::storage), "Semaphore no longer fits in sync slot storage");
 static_assert(sizeof(sync::Condvar) <= sizeof(Slot::storage), "Condvar no longer fits in sync slot storage");
+static_assert(sizeof(sync::RwLock) <= sizeof(Slot::storage), "RwLock no longer fits in sync slot storage");
 
 Slot slots[MAX_OBJECTS] = {};
 
@@ -33,6 +34,8 @@ void destroy_slot(Slot& slot) {
         reinterpret_cast<sync::Semaphore*>(slot.storage)->~Semaphore();
     } else if (slot.kind == TYPE_CONDVAR) {
         reinterpret_cast<sync::Condvar*>(slot.storage)->~Condvar();
+    } else if (slot.kind == TYPE_RWLOCK) {
+        reinterpret_cast<sync::RwLock*>(slot.storage)->~RwLock();
     }
     slot.used = 0;
     slot.refs = 0;
@@ -75,7 +78,8 @@ void inherit(task::Task* parent, task::Task* child) {
 
 int64_t create(task::Task* owner, uint64_t type, uint64_t initial) {
     if (owner == nullptr) return -1;
-    if (type != TYPE_MUTEX && type != TYPE_SEMAPHORE && type != TYPE_CONDVAR) return -1;
+    if (type != TYPE_MUTEX && type != TYPE_SEMAPHORE &&
+        type != TYPE_CONDVAR && type != TYPE_RWLOCK) return -1;
     if (type == TYPE_SEMAPHORE && initial > 1000000ull) return -1;
 
     const uint64_t flags = task::irq_save();
@@ -106,8 +110,10 @@ int64_t create(task::Task* owner, uint64_t type, uint64_t initial) {
         new (slot.storage) sync::Mutex();
     } else if (type == TYPE_SEMAPHORE) {
         new (slot.storage) sync::Semaphore(static_cast<int>(initial));
-    } else {
+    } else if (type == TYPE_CONDVAR) {
         new (slot.storage) sync::Condvar();
+    } else {
+        new (slot.storage) sync::RwLock();
     }
     owner->sync_handles[handle_index] = static_cast<uint32_t>(object_index);
     task::irq_restore(flags);
@@ -215,6 +221,56 @@ int64_t broadcast(task::Task* owner, uint64_t handle) {
 
     reinterpret_cast<sync::Condvar*>(slot->storage)->broadcast();
     return 0;
+}
+
+int64_t read_lock(task::Task* owner, uint64_t handle, uint64_t timeout_ticks) {
+    Slot* slot = nullptr;
+    const uint64_t flags = task::irq_save();
+    const bool ok = resolve(owner, handle, TYPE_RWLOCK, &slot);
+    task::irq_restore(flags);
+    if (!ok) return -1;
+
+    sync::RwLock* rw = reinterpret_cast<sync::RwLock*>(slot->storage);
+    if (rw->writer == owner->pid) return -1;
+    const bool acquired = (timeout_ticks == NO_WAIT)
+            ? rw->read_try_lock()
+            : rw->read_lock_timeout(timeout_ticks);
+    return acquired ? 1 : 0;
+}
+
+int64_t write_lock(task::Task* owner, uint64_t handle, uint64_t timeout_ticks) {
+    Slot* slot = nullptr;
+    const uint64_t flags = task::irq_save();
+    const bool ok = resolve(owner, handle, TYPE_RWLOCK, &slot);
+    task::irq_restore(flags);
+    if (!ok) return -1;
+
+    sync::RwLock* rw = reinterpret_cast<sync::RwLock*>(slot->storage);
+    if (rw->holds_read(owner->pid)) return -1;
+    const bool acquired = (timeout_ticks == NO_WAIT)
+            ? rw->write_try_lock()
+            : rw->write_lock_timeout(timeout_ticks);
+    return acquired ? 1 : 0;
+}
+
+int64_t read_unlock(task::Task* owner, uint64_t handle) {
+    Slot* slot = nullptr;
+    const uint64_t flags = task::irq_save();
+    const bool ok = resolve(owner, handle, TYPE_RWLOCK, &slot);
+    task::irq_restore(flags);
+    if (!ok) return -1;
+
+    return reinterpret_cast<sync::RwLock*>(slot->storage)->read_unlock() ? 0 : -1;
+}
+
+int64_t write_unlock(task::Task* owner, uint64_t handle) {
+    Slot* slot = nullptr;
+    const uint64_t flags = task::irq_save();
+    const bool ok = resolve(owner, handle, TYPE_RWLOCK, &slot);
+    task::irq_restore(flags);
+    if (!ok) return -1;
+
+    return reinterpret_cast<sync::RwLock*>(slot->storage)->write_unlock() ? 0 : -1;
 }
 
 int64_t close(task::Task* owner, uint64_t handle) {

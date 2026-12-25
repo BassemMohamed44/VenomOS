@@ -64,6 +64,8 @@ constexpr uint64_t SYS_SYNC_READLOCK = 22;  // (handle, timeout) -> 1 acquired, 
 constexpr uint64_t SYS_SYNC_WRITELOCK = 23; // (handle, timeout) -> 1 acquired, 0 timed out, -1 error.
 constexpr uint64_t SYS_SYNC_READUNLOCK = 24; // (handle) -> 0, or -1.
 constexpr uint64_t SYS_SYNC_WRITEUNLOCK = 25; // (handle) -> 0, or -1.
+constexpr uint64_t SYS_SETPRIO = 26; // (pid, 0..15) -> 0, or -1. pid 0 = self.
+constexpr uint64_t SYS_GETPRIO = 27; // (pid) -> current priority, or -1. pid 0 = self.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -499,6 +501,23 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
             frame->rax = 0;
             break;
         }
+        case SYS_SETPRIO: {
+            task::Pid target = (frame->rdi != 0) ? static_cast<task::Pid>(frame->rdi)
+                                                 : static_cast<task::Pid>(task::current()->pid);
+            frame->rax = task::set_priority(target, static_cast<uint8_t>(frame->rsi))
+                             ? 0
+                             : SYS_ERROR;
+            break;
+        }
+        case SYS_GETPRIO: {
+            task::Pid target = (frame->rdi != 0) ? static_cast<task::Pid>(frame->rdi)
+                                                 : static_cast<task::Pid>(task::current()->pid);
+            uint8_t priority = 0;
+            frame->rax = task::get_priority(target, &priority)
+                             ? static_cast<uint64_t>(priority)
+                             : SYS_ERROR;
+            break;
+        }
         default:
             frame->rax = static_cast<uint64_t>(-1);
             break;
@@ -756,6 +775,53 @@ bool syscall_self_test() {
     f.rdi = task::current() != nullptr ? static_cast<uint64_t>(task::current()->pid) : 0;
     handle_syscall(&f);
     ok = ok && (task::current() == nullptr || f.rax == SYS_ERROR);
+
+    // Priority round-trip on the current task (default priority is 0).
+    f = {};
+    f.rax = SYS_GETPRIO;
+    f.rdi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_SETPRIO;   // pid 0 = self, priority 0
+    f.rdi = 0;
+    f.rsi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_SETPRIO;   // pid 0 = self is accepted, 0..15 in width
+    f.rdi = 0;
+    f.rsi = 15;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_GETPRIO;
+    f.rdi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == 15;
+
+    f = {};
+    f.rax = SYS_SETPRIO;   // restore the default priority for later tests
+    f.rdi = 0;
+    f.rsi = 0;
+    handle_syscall(&f);
+    ok = ok && f.rax == 0;
+
+    f = {};
+    f.rax = SYS_GETPRIO;
+    f.rdi = 9;             // stale generation for slot 8
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_SETPRIO;   // stale pid: any priority width is rejected
+    f.rdi = 9;
+    f.rsi = 3;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
 
     return ok;
 }

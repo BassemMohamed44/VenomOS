@@ -35,6 +35,7 @@ struct Task {
     Pid first_child;
     Pid next_sibling;
     int exit_code;
+    uint8_t priority;   // 0 (normal) .. 15; higher runs before lower
     uint64_t wake_tick;
     uint64_t wait_deadline;
     char name[TASK_NAME_CAPACITY];
@@ -77,6 +78,12 @@ bool wait_for_child_pid(Pid pid, Pid* out_pid, int* out_exit_code);
 [[noreturn]] void exit_current(int exit_code);
 
 bool self_test();
+
+// Scheduling priority, 0 (normal) .. 15; a Ready task with a higher priority
+// always runs before a Ready one with a lower one. Returns false when the
+// task does not exist (stale pid, zombie, ...).
+bool set_priority(Pid pid, uint8_t priority);
+bool get_priority(Pid pid, uint8_t* out_priority);
 
 int pid_slot_of(Pid pid);
 uint64_t pid_generation_of(Pid pid);

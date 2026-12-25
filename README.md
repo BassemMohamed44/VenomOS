@@ -80,12 +80,12 @@ Everything boots directly from BIOS.
 
 **Multitasking and processes**
 
-- Preemptive, timer-driven round-robin scheduler
+- Preemptive, timer-driven priority-band round-robin scheduler (0..15, default 0; a running task is never preempted by a lower-priority ready task)
 - Full process control block: PID, parent/child links, 7-state lifecycle, exit codes
 - Synchronization primitives: FIFO `sync::Mutex` (recursive ownership, dead-owner hand-off, try-lock, timed lock), counting `sync::Semaphore` (try-take, timed take), `sync::Condvar` (timed wait with full recursion-depth restore, signal, broadcast) and writer-preferring `sync::RwLock` (recursive readers/writers, timed locks, dead-owner cleanup), exposed to ring 3 through a per-process handle table
 - Zombie reaping (`wait`), sleeping, blocking, and an always-ready idle task
 - Ring 3 user mode with a TSS and a per-task kernel stack (`RSP0`)
-- `int 0x80` system call interface (25 syscalls; see [System Calls](#system-calls))
+- `int 0x80` system call interface (27 syscalls; see [System Calls](#system-calls))
 - Validated user-pointer access (`usercopy`) so user code cannot trick the kernel into reading arbitrary memory
 - Ring 3 faults (`#GP`, page faults, invalid opcode, divide error, debug traps, stack overflow into a guard page) terminate only the offending process
 
@@ -233,6 +233,8 @@ User programs enter the kernel with `int 0x80`. The syscall number goes in `rax`
 | 23 | `SYS_SYNC_WRITELOCK` | `rdi` = rwlock handle, `rsi` = timeout ticks (`0` = try, `-1` = wait forever) | Acquires an exclusive write lock; returns `1` when acquired, `0` on timeout, `-1` on error (a reader cannot upgrade) |
 | 24 | `SYS_SYNC_READUNLOCK` | `rdi` = rwlock handle | Releases one read hold and returns `0`, or `-1` if the caller held none |
 | 25 | `SYS_SYNC_WRITEUNLOCK` | `rdi` = rwlock handle | Releases one write hold and returns `0`, or `-1` if the caller is not the writer |
+| 26 | `SYS_SETPRIO` | `rdi` = target PID (`0` = self), `rsi` = priority `0-15` | Sets the task's scheduling priority (higher runs before lower) and re-runs the scheduler immediately; returns `0`, or `-1` if the PID is stale or gone |
+| 27 | `SYS_GETPRIO` | `rdi` = target PID (`0` = self) | Returns the task's current priority, or `-1` if the PID is stale or gone |
 
 Any other number returns `-1`.
 
@@ -302,6 +304,8 @@ User programs call `int 0x80` with the number in `rax` and arguments in `rdi`, `
 | 23 | sync_writelock | rwlock handle, timeout ticks (0 = try, -1 = forever) | 1 acquired, 0 timed out, -1 error |
 | 24 | sync_readunlock | rwlock handle | 0, or -1; releases one read hold |
 | 25 | sync_writeunlock | rwlock handle | 0, or -1; only the writer may unlock |
+| 26 | setprio | pid (0 = self), priority 0-15 | 0, or -1; higher priority runs before lower, changes take effect immediately |
+| 27 | getprio | pid (0 = self) | current priority, or -1 for a stale or gone pid |
 
 Each process has its own 8-entry descriptor table: `0` console input, `1`/`2` console output, and up to five read-only file descriptors with independent offsets. Descriptors are not inherited by children. Files are still read-only through descriptors; `write` and `readfile` remain path-based.
 
@@ -372,10 +376,10 @@ These describe the code as it is today.
 
 **Processes and scheduling**
 
-- Single CPU core. Round-robin only, with a switch every 5 timer ticks, 128 task slots, no priorities.
+- Single CPU core. Priority-band round robin (0..15, higher runs first, default 0) with a switch every 5 timer ticks over 128 task slots; a running task is never preempted by a lower-priority ready task, and round-robin within a band prevents any band member from starving.
 - Mutexes support recursive locking, FIFO waiting, try-lock, timed lock and dead-owner hand-off; semaphores are counting with try-take and timed take; condition variables support timed wait, signal and broadcast; read/write locks support concurrent recursive readers, one recursive writer, writer preference, timed locks and dead-holder cleanup (without upgrading a reader to a writer). They are exposed to ring 3 through `sync_create`/`sync_lock`/`sync_unlock`/`sync_take`/`sync_release`/`sync_close`/`sync_wait`/`sync_signal`/`sync_broadcast`/`sync_readlock`/`sync_writelock`/`sync_readunlock`/`sync_writeunlock`; wait timeouts are counted in scheduler ticks.
 - Ring 3 programs can pass arguments and environment to `spawn` (16 arguments / 8 strings, 31 characters each) and reap a child with `waitpid`. A child that is never reaped stays a zombie until its parent exits (then `init` reaps it). The shell's `wait` reaps any child rather than a specific PID.
-- Twenty-five syscalls exist (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`, `sync_readlock`, `sync_writelock`, `sync_readunlock`, `sync_writeunlock`). Console reads block until a key arrives; shell input consumption pauses while a ring 3 reader is waiting so keys are not stolen. Each process has up to five read-only file descriptors with independent sequential offsets; descriptors are not inherited and there is no write, seek or directory descriptor. Synchronization objects come from a global pool of 16 objects; each process holds up to 8 sync handles, inherited across `spawn`.
+- Twenty-seven syscalls exist (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`, `sync_readlock`, `sync_writelock`, `sync_readunlock`, `sync_writeunlock`, `setprio`, `getprio`). Console reads block until a key arrives; shell input consumption pauses while a ring 3 reader is waiting so keys are not stolen. Each process has up to five read-only file descriptors with independent sequential offsets; descriptors are not inherited and there is no write, seek or directory descriptor. Synchronization objects come from a global pool of 16 objects; each process holds up to 8 sync handles, inherited across `spawn`.
 - Executables must be static `ET_EXEC` ELF64 files: no PIE, no dynamic linking, at most 64 KiB, at most 16 `PT_LOAD` segments, and a fixed 16 KiB user stack with a guard page.
 - A fault in ring 3 terminates that process with exit code `-1`. A CPU exception in the kernel itself halts the machine.
 

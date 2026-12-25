@@ -175,6 +175,7 @@ Task* init_common_slot(EntryFn entry, const char* name) {
         add_child(parent, slot);
     }
     slot->exit_code = 0;
+    slot->priority = 0;   // reused slots must not inherit the old occupant's priority
     slot->wake_tick = 0;
     slot->wait_deadline = 0;
     copy_task_name(slot->name, name);
@@ -299,6 +300,25 @@ Task* find_by_pid(Pid pid) {
     if (t->state == State::Dead) return nullptr;
     if (t->pid != pid) return nullptr;
     return t;
+}
+
+bool set_priority(Pid pid, uint8_t priority) {
+    Task* t = find_by_pid(pid);
+    if (t == nullptr || t->state == State::Zombie) return false;
+    t->priority = priority;
+    // A priority change can flip who the best Ready task is - a higher task
+    // may become runnable now, or the current task may have just dropped
+    // below other Ready tasks. Re-run the selection immediately instead of
+    // waiting for the next 5-tick quantum.
+    scheduler::reschedule();
+    return true;
+}
+
+bool get_priority(Pid pid, uint8_t* out_priority) {
+    Task* t = find_by_pid(pid);
+    if (t == nullptr || t->state == State::Zombie) return false;
+    if (out_priority != nullptr) *out_priority = t->priority;
+    return true;
 }
 
 void switch_to(Task* next) {

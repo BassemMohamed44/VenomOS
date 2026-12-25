@@ -895,6 +895,49 @@ Implemented as two sub-stages and verified in QEMU.
 `tests/ring3_fault_test.py` all passed. Raw kernel is 110,744 of 114,688
 bytes (`.text` ends at 0x113b37 before `.rodata` at 0x114000).
 
+## Phase I — Scheduling priorities
+
+### I.1 — Priority-band scheduler (kernel)
+
+- `kernel/task.hpp`: every `Task` carries `uint8_t priority` (0 =
+  normal/default .. 15, higher runs first). `kernel/task.cpp` adds
+  `set_priority(Pid, uint8_t)` (re-runs the scheduler selection immediately
+  so a raised task is not kept waiting for the next 5-tick quantum) and
+  `get_priority(Pid, uint8_t*)`; both return `false` for stale, dead or
+  zombie PIDs. `init_common_slot()` resets `priority` to 0 so a reused
+  slot never inherits its previous occupant's priority.
+- `kernel/scheduler.cpp`: `reschedule()` now selects by **priority band**.
+  `best_ready()` takes the maximum of the running task's priority (the
+  band floor: a running task is never preempted by lower-priority Ready
+  tasks) and the highest Ready priority; within that band it is plain
+  round robin, so no band member starves. When the current task is no
+  longer Running (it just blocked, slept, exited, or a zombie is
+  reaped), the floor is dropped and only Ready tasks are considered, so a
+  lower-priority task can never keep the CPU while a higher-priority Ready
+  task waits. All tasks default to priority 0, so the existing all-p0
+  workload (boot, shell, stress suite) sees the exact same schedule.
+
+### I.2 — Ring 3 `setprio`/`getprio` syscalls and test
+
+- `kernel/interrupts.cpp`: `SYS_SETPRIO` (26: `rdi` pid, `rsi` 0..15;
+  pid 0 = self) and `SYS_GETPRIO` (27: `rdi` pid; pid 0 = self). Stale or
+  non-existent PIDs return `-1` for both. The boot syscall self-test adds
+  a self priority round-trip (default 0, set 15 / read 15 / restore 0)
+  and rejected stale-PID reads and writes.
+- New `tests/ring3_prio_test.py` (same injection pattern as the other ring
+  3 tests). The parent (shell-started `hello.elf`) checks its default
+  priority, a 0..15 self round-trip, the shell's priority, and a stale
+  PID; spawns a child, raises the child to 5 from outside while the
+  child sleeps, reads 5 back, reaps exit code 42, then confirms the
+  reaped child's PID is rejected. The child verifies it was raised to 5,
+  round-trips its own priority, and exits 42.
+
+### Verified end-to-end
+`tests/ring3_prio_test.py` passed (`PASS  ring3-prio`); `stress [full]`
+still passes from the shell (all tasks at priority 0, schedule
+unchanged); boot self-tests, including the extended syscall table
+self-test, all PASS. Raw kernel is 110,744 of 114,688 bytes.
+
 ## Folder structure
 ```
 VenomOS/

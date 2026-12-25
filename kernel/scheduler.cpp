@@ -9,6 +9,30 @@ namespace {
 constexpr int TICKS_PER_SWITCH = 5;
 int tick_counter = 0;
 
+// Aging constants: one aging step per AGING_TICKS ticks spent Ready, at most
+// AGING_MAX_STEPS extra effective priority levels (capped at 15).
+constexpr int AGING_TICKS = 10;
+constexpr uint8_t AGING_MAX_STEPS = 8;
+
+// A task's effective priority: the user-chosen base plus the aging bonus for
+// the ticks it has been Ready and unrun. This is scheduling-only; syscalls
+// still read and write the base, and a task that leaves Ready drops to its
+// base again.
+// The idle task is Ready at all times as a last resort; if it were allowed
+// to age it would sit in the top band forever and starve every real task.
+bool is_idle(const task::Task* t) {
+    return t->name[0] == 'i' && t->name[1] == 'd' && t->name[2] == 'l' &&
+           t->name[3] == 'e' && t->name[4] == '\0';
+}
+
+uint8_t effective_priority(const task::Task* t) {
+    if (t->wait_ticks == 0) return t->priority;
+    uint8_t steps = (uint8_t)(t->wait_ticks / AGING_TICKS);
+    if (steps > AGING_MAX_STEPS) steps = AGING_MAX_STEPS;
+    uint8_t eff = (uint8_t)(t->priority + steps);
+    return (eff > 15) ? 15 : eff;
+}
+
 // Interrupts stay off while a task is chosen and switched to. task::switch_to()
 // updates current() before switch_context() swaps stacks; a timer tick in that
 // gap would run a second switch whose "previous task" is the one that has not
@@ -40,6 +64,12 @@ void wake_timed_tasks() {
                    t->wait_deadline != 0 && now >= t->wait_deadline) {
             t->wait_deadline = 0;
             t->state = task::State::Ready;
+        } else if (t->state == task::State::Ready && !is_idle(t)) {
+            // Aging: every tick a Ready task goes unrun, its effective
+            // priority rises by one step (AGING_TICKS apart), up to
+            // AGING_MAX_STEPS. All-Ready workload ages identically, so a
+            // same-priority workload is scheduled exactly as before.
+            if (t->wait_ticks < 0xFFFF) ++t->wait_ticks;
         }
     }
 }
@@ -66,11 +96,14 @@ void tick() {
 // may hold the CPU while a higher-priority one is waiting, so the band is
 // simply the highest Ready priority.
 task::Task* best_ready(task::Task* floor, int start) {
+    // The floor is the running task's base priority: it has just been
+    // rescheduled to 0, so its effective priority is exactly the base.
     uint8_t band = (floor != nullptr) ? floor->priority : 0;
     for (int i = 0; i < task::capacity(); ++i) {
         task::Task* t = task::at(i);
-        if (t != nullptr && t->state == task::State::Ready && t->priority > band) {
-            band = t->priority;
+        if (t != nullptr && t->state == task::State::Ready) {
+            uint8_t eff = effective_priority(t);
+            if (eff > band) band = eff;
         }
     }
 
@@ -78,7 +111,8 @@ task::Task* best_ready(task::Task* floor, int start) {
         int i = (start + offset) % task::capacity();
         task::Task* candidate = task::at(i);
         if (candidate == nullptr) continue;
-        if (candidate->state == task::State::Ready && candidate->priority == band) {
+        if (candidate->state == task::State::Ready &&
+            effective_priority(candidate) == band) {
             return candidate;
         }
     }

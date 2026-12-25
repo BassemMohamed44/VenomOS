@@ -36,6 +36,10 @@ struct Task {
     Pid next_sibling;
     int exit_code;
     uint8_t priority;   // 0 (normal) .. 15; higher runs before lower
+    // Ticks spent waiting in Ready. The scheduler adds a bounded aging bonus
+    // on top of `priority` so low-priority Ready tasks cannot starve. Zeroed
+    // whenever the task leaves Ready (runs, blocks, sleeps) or is created.
+    uint16_t wait_ticks;
     uint64_t wake_tick;
     uint64_t wait_deadline;
     char name[TASK_NAME_CAPACITY];

@@ -176,6 +176,7 @@ Task* init_common_slot(EntryFn entry, const char* name) {
     }
     slot->exit_code = 0;
     slot->priority = 0;   // reused slots must not inherit the old occupant's priority
+    slot->wait_ticks = 0;
     slot->wake_tick = 0;
     slot->wait_deadline = 0;
     copy_task_name(slot->name, name);
@@ -331,6 +332,7 @@ void switch_to(Task* next) {
         prev->state = State::Ready;
     }
     next->state = State::Running;
+    next->wait_ticks = 0;   // it is running now: its wait is over
 
     for (int i = 0; i < MAX_TASKS; ++i) {
         if (&tasks[i] == next) {
@@ -365,6 +367,7 @@ void block_current() {
     Task* self = current();
     if (self == nullptr) return;
     self->wait_deadline = 0;
+    self->wait_ticks = 0;
     self->state = State::Blocked;
     scheduler::reschedule();
 
@@ -382,6 +385,7 @@ void sleep_current(uint64_t ticks_to_sleep) {
     Task* self = current();
     if (self == nullptr) return;
     self->wait_deadline = 0;
+    self->wait_ticks = 0;
     self->wake_tick = interrupts::ticks() + ticks_to_sleep;
     self->state = State::Sleeping;
     scheduler::reschedule();

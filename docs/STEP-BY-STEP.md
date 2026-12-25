@@ -24,6 +24,10 @@ synchronization primitives: `sync::Mutex` / `sync::Semaphore`), Phase E
 (synchronization try-lock/timed waits and ring 3 sync handle syscalls), Phase G
 (condition variables: kernel `sync::Condvar` and ring 3 `sync_wait`/`sync_signal`/`sync_broadcast`), Phase H
 (read/write locks: kernel `sync::RwLock` and ring 3 `sync_readlock`/`sync_writelock`/`sync_readunlock`/`sync_writeunlock`),
+Phase I (scheduling priorities: 0..15 priority bands with
+`setprio`/`getprio` syscalls), Phase J (scheduler aging: effective
+priority rises while a task waits in Ready, so low-priority ready tasks
+cannot starve),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -212,7 +216,8 @@ timer interrupt.
   primitives (mutexes/semaphores) yet - just round-robin and
   cooperative `yield()`.
   **Superseded in part:** sleep/wake exists (Phase B), and mutexes and
-  semaphores exist (Phases D and F); priorities still do not.
+  semaphores exist (Phases D and F); priorities and aging arrived in
+   Phases I and J.
 
 ## Filesystem (VenomFS) — how it works
 
@@ -937,6 +942,67 @@ bytes (`.text` ends at 0x113b37 before `.rodata` at 0x114000).
 still passes from the shell (all tasks at priority 0, schedule
 unchanged); boot self-tests, including the extended syscall table
 self-test, all PASS. Raw kernel is 110,744 of 114,688 bytes.
+
+## Phase J — Scheduler aging (dynamic priority)
+
+Phase I proved the band-safety rules, but it also exposed the honest limit:
+a p15 task that is Ready at all times starves every p0 Ready task forever
+(band 15 never empties). That is correct as *policy* but not as a
+safety net — and it can happen without any user choosing priorities at
+all, once tasks of different base priorities wait at the same time.
+
+### J.1 — Effective priority with a wait counter (kernel)
+
+- `kernel/task.hpp`: `Task` gains `uint16_t wait_ticks` — the ticks the
+  task has spent Ready. Zeroed in `init_common_slot()` (a reused slot never
+  inherits its occupant's wait) and in `block_current()` /
+  `sleep_current()` (blocking and sleeping are not "waiting for the CPU").
+- `kernel/scheduler.cpp`:
+  - `wake_timed_tasks()` (called on every timer tick) increments
+    `wait_ticks` for every non-idle Ready task. The idle task is exempt:
+    it is Ready at all times as a last resort, and if it could age it would
+    sit in the top band forever and starve everything.
+  - New `effective_priority(t)` = base priority + `wait_ticks / AGING_TICKS`
+    steps (one step per 10 ticks), capped at +8 steps and at 15. A task
+    that has just run (or just woke) reads exactly its base, so this is
+    scheduling-only: `SYS_GETPRIO` still reports the base and
+    `init_common_slot()`/`set_priority()` are untouched.
+  - `best_ready()` now computes the band and the round-robin scan over
+    *effective* priorities. The floor stays the running task's base
+    priority, which is fine because `switch_to()` resets its
+    `wait_ticks` to 0 — its effective priority *is* the base.
+- `kernel/task.cpp`: `switch_to()` zeroes `next->wait_ticks` when a task
+  becomes Running.
+
+Why it is safe:
+
+- **All-p0 workload is unchanged.** Every Ready task ages identically, so
+  all effective priorities stay equal and the scan behaves exactly like
+  plain round robin. The stress suite (all p0) passes untouched.
+- **A base-priority task behind a higher-priority Ready sibling catches up
+  in bounded time**: 10 ticks per step, at most 8 steps, so a p0 behind a
+  p15 reaches the top band within at most ~80 ticks of being Ready (a
+  p0 behind a p14 in 140 ticks, and so on — one extra 10-tick step per
+  level of base-priority gap).
+- **No band can regress.** Aging only ever raises, never lowers, and a
+  task that leaves Ready forgets its bonus, so the guarantee is: any
+  task that keeps staying Ready eventually runs.
+
+### J.2 — Ring 3 aging test
+
+- New `tests/ring3_aging_test.py` (same injection pattern as
+  `ring3_prio_test.py`). The parent (shell-started `hello.elf`) sets its
+  own priority to 15, spawns the child (which stays at base 0), then spins
+  in 1-tick sleeps — always Ready, always outranking the child by base
+  priority. Without aging the child could never run. With aging the child
+  reaches band 15 within ~150 ticks, prints `aging-child-ran`, and exits
+  42; the parent reaps 42 and exits 42 itself.
+
+### Verified end-to-end
+`tests/ring3_aging_test.py` passed (`PASS  ring3-aging`); `stress [full]`
+still passes from the shell (all tasks at priority 0, schedule
+unchanged); the full ring 3 regression (10 tests) passed. Boot self-tests
+all PASS.
 
 ## Folder structure
 ```

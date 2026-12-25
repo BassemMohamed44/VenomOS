@@ -17,6 +17,7 @@ The status below reflects the code in the repository. Architecture details are i
 - Ring 3 synchronization syscalls (`sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`, `sync_readlock`, `sync_writelock`, `sync_readunlock`, `sync_writeunlock`): 16-object global pool, 8 handles per process, handle inheritance through `spawn`, reference-counted close and exit cleanup
 - Ring 3 user mode, TSS with per-task kernel stack, `int 0x80` syscalls (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`, `sync_readlock`, `sync_writelock`, `sync_readunlock`, `sync_writeunlock`, `setprio`, `getprio`)
 - Scheduling priorities per task (`setprio`/`getprio` syscalls 26/27)
+- Scheduler aging: effective priority rises while a task waits in Ready (bounded, idle task exempt), so low-priority ready tasks cannot starve
 - Blocking console input (`SYS_READ` on fd 0 waits for a key; the shell does not steal keys) and per-process read-only file descriptors (`SYS_OPEN` / `SYS_READ` / `SYS_CLOSE`)
 - `W^X` memory protection: NX on user data/stack and the kernel heap, kernel image split into R+X / R / RW+NX pages, `CR0.WP`
 - System V `argc`/`argv`/`envp` entry stack for ELF processes (`run <file> [args...]`)
@@ -41,8 +42,6 @@ The status below reflects the code in the repository. Architecture details are i
 ## Planned
 
 **Processes and syscalls**
-
-- A smarter scheduler (e.g. aging / dynamic priority)
 
 **Executables**
 

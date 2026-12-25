@@ -1,6 +1,6 @@
 <div align="center">
   <img width="260" height="260" src="assets/VenomOS-3.png" alt="Venom-OS-icon"/>
-  <h1 align="center">VenomOS 𝐕🕷️🕸️</h1>
+  <h1 align="center">VenomOS🕸️</h1>
   <p align="center"> VenomOS is a 64-bit educational operating system built from scratch using Assembly (NASM) and Modern C++. It boots from a custom BIOS bootloader into a freestanding Long Mode kernel with physical/virtual memory management, a heap, preemptive multitasking, ring 3 user mode with per-process address spaces, a persistent filesystem (VenomFS), an ELF64 loader, system calls, an interactive shell, and a built-in Snake game.</p>
 </div>
 

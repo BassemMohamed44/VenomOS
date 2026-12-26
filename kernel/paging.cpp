@@ -185,6 +185,11 @@ uint64_t create_address_space() {
     new_pdpt[0] = kernel_space_pdpt_entry;
     new_pml4[0] = new_pdpt_frame | PAGE_PRESENT | PAGE_WRITABLE;
 
+    // Kernel-only high-half mappings (index 256..511, e.g. the framebuffer
+    // window) are shared with every address space, so kernel code executed
+    // during a syscall (with the process CR3) can reach them.
+    for (int i = 256; i < 512; ++i) new_pml4[i] = kernel_pml4[i];
+
     return new_pml4_frame;
 }
 

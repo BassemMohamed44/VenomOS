@@ -53,6 +53,8 @@ start:
     mov si, msg_a20
     call print_string
 
+    call setup_vbe
+
     mov si, msg_gdt
     call print_string
 
@@ -72,6 +74,7 @@ start:
 %include "gdt.asm"
 %include "disk.asm"
 %include "mmap.asm"
+%include "vesa.asm"
 
 BOOT_DRIVE          db 0
 msg_stage2          db "VenomOS Stage2: Loaded successfully!", 13, 10, 0

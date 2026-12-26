@@ -29,18 +29,19 @@ Stage 1 ──► Stage 2 ──► Protected Mode ──► Long Mode
 | 2 | `boot/stage2.asm` | Loads the kernel from disk into a temporary buffer. |
 | 3 | `boot/cpu_check.asm` | Checks that the CPU supports CPUID and Long Mode. |
 | 4 | `boot/mmap.asm` | Reads the physical memory map with BIOS `INT 15h, EAX=0xE820`. The entry count is stored at `0x8FF8` and the entries at `0x9000` for the kernel's PMM. |
-| 5 | `boot/a20.asm`, `boot/gdt.asm` | Enables A20 and loads the GDT: 32-bit code and data, 64-bit ring 0 code, ring 3 code and data (selectors `0x23` and `0x2B` with RPL 3), and a 16-byte TSS descriptor. |
-| 6 | `boot/stage2.asm` | Switches to Protected Mode and copies the kernel to `0x100000`. Builds identity-mapped page tables for the first 1 GiB using 2 MiB pages. Enables PAE, sets `EFER.LME` and `EFER.NXE`, enables paging, and far-jumps into 64-bit code. |
-| 7 | `boot/stage2.asm` | Exports the TSS address, its GDT descriptor address and the TSS selector to a fixed location so the kernel can finish TSS setup at runtime. |
-| 8 | `kernel/kernel_entry.asm` | Jumps to `kernel_main()`. |
+| 5 | `boot/vesa.asm` | Probes VBE (`INT 10h` `4F00`/`4F01`) for a 1024×768×32 linear-framebuffer mode and writes an 18-byte record at `0x8F00` (magic `'VFB1'`, physical address, width, height, pitch, bpp, ok flag, mode number). It does **not** call `4F02`: the display stays in VGA text mode so the text console keeps working; the kernel switches modes later via the VBE DISPI ports. Missing/incompatible VBE simply leaves the ok flag clear. |
+| 6 | `boot/a20.asm`, `boot/gdt.asm` | Enables A20 and loads the GDT: 32-bit code and data, 64-bit ring 0 code, ring 3 code and data (selectors `0x23` and `0x2B` with RPL 3), and a 16-byte TSS descriptor. |
+| 7 | `boot/stage2.asm` | Switches to Protected Mode and copies the kernel to `0x100000`. Builds identity-mapped page tables for the first 1 GiB using 2 MiB pages. Enables PAE, sets `EFER.LME` and `EFER.NXE`, enables paging, and far-jumps into 64-bit code. |
+| 8 | `boot/stage2.asm` | Exports the TSS address, its GDT descriptor address and the TSS selector to a fixed location so the kernel can finish TSS setup at runtime. |
+| 9 | `kernel/kernel_entry.asm` | Jumps to `kernel_main()`. |
 
 The disk image is `stage1` (512 bytes) + `stage2` (exactly 3072 bytes) + the kernel padded to a fixed budget of 240 sectors (120 KiB), then extended to 16 MiB; a 34 MiB FAT32 volume (built by `tools/mkfat32.py`) follows at sector 32768. The `Makefile` fails the build if any of these sizes is exceeded.
 
 ### `kernel_main()` sequence
 
 1. Initialize VGA, keyboard and interrupts; enable interrupts; keep the real boot log visible for a few seconds.
-2. `pmm::init()`, then self-tests for paging and syscall pointer validation.
-3. `heap::init()`, `task::init()`, then self-tests for the task lifecycle and ring 3 stack selection.
+2. `pmm::init()`, kernel W^X protection and the paging self-test, then `fb::init()` maps the linear framebuffer from the `0x8F00` record, fills it with the background color, self-tests read-back and draws a smoke screen with the 8×8 bitmap font.
+3. Self-test for syscall pointer validation, `heap::init()`, `task::init()`, then self-tests for the syscall table, task lifecycle, synchronization primitives and ring 3 stack selection.
 4. `ata::init()`. If a drive is found, `fs::init()` mounts (or formats) VenomFS, `hello.elf` is written to it, and the ELF loader and filesystem error-handling self-tests run.
 5. `shell::init()`, then the main loop (`hlt`, poll keyboard, `shell::tick()`, feed characters to the shell unless a ring 3 task is blocked reading the console).
 
@@ -61,7 +62,8 @@ A bitmap allocator over 4 KiB frames. It is initialized from the `E820` map, res
 
 - The boot page tables identity-map the first 1 GiB with 2 MiB pages. Kernel code, data, stacks, heap, page tables and device memory live there and stay reachable from every address space.
 - `map_page`, `unmap_page` and `protect_page` operate on the current address space. `map_page_in(pml4, ...)` maps into any PML4. Flags: `PRESENT`, `WRITABLE`, `USER`, `NX`, and a software `OWNED` bit (bit 9) marking frames that belong to the address space and are freed with it. Mapping a 4 KiB page inside a range covered by a huge page is refused.
-- **Per-process address spaces**: `create_address_space()` allocates a fresh PML4 and PDPT. PDPT slot 0 shares the kernel's identity-map page directory; every other slot starts empty and holds process-private mappings. `destroy_address_space()` frees every private frame and never touches the shared kernel mapping.
+- **Per-process address spaces**: `create_address_space()` allocates a fresh PML4 and PDPT. PDPT slot 0 shares the kernel's identity-map page directory, and PML4 entries 256..511 are copied from the kernel PML4 so every process can reach kernel high-half mappings (including the framebuffer window); every other slot starts empty and holds process-private mappings. `destroy_address_space()` frees every private frame and never touches the shared kernel mapping.
+- **Framebuffer (`kernel/fb.*`, `kernel/fb_font.*`)**: `fb::init()` reads the Stage 2 VBE probe record at `0x8F00`, maps the frame (`pitch * height`, 3 MiB for 1024×768×32) into a kernel-only virtual window at `0xFFFF800000000000` with `PAGE_PRESENT | PAGE_WRITABLE | PAGE_NX` (user code can never map it), fills it with `0x00102040` and draws a bitmap-font smoke screen. Because the display is still in VGA text mode, the 80×25 text buffer at `0xB8000` aliases the first 8000 bytes of VRAM (QEMU stores each cell in a 32-bit word), spanning framebuffer rows 0–1; `SAFE_FIRST_ROW = 2` reserves both rows (writes to `y < 2` are ignored/rejected) until the GUI stages switch modes via the VBE DISPI ports (`0x1CE`/`0x1CF`). `fb::draw_text` renders printable ASCII 0x20..0x7E from the 95×8-byte `FONT8X8` table (8×8 cell, `\n` supported).
 
 ### Kernel heap (`kernel/heap.*`)
 
@@ -98,7 +100,7 @@ NEW -> READY -> RUNNING -> { BLOCKED | SLEEPING } -> READY -> ...
 ## 5. User Mode and System Calls (`kernel/ring3.*`, `kernel/usercopy.*`)
 
 - Ring 3 uses selectors `0x23` (code) and `0x2B` (data). `ring3::enter(entry, stack_top)` builds an `IRETQ` frame and drops to CPL 3.
-- **Calling convention**: `int 0x80`, syscall number in `rax`, arguments in `rdi`, `rsi` and `rdx`, result in `rax` (`-1` on error).
+- **Calling convention**: `int 0x80`, syscall number in `rax`, arguments in `rdi`, `rsi` and `rdx` (the drawing calls also use `r10` and `r8`), result in `rax` (`-1` on error).
 
 | Number | Name | Behavior |
 |--------|------|----------|
@@ -130,8 +132,14 @@ NEW -> READY -> RUNNING -> { BLOCKED | SLEEPING } -> READY -> ...
 | 25 | `SYS_SYNC_WRITEUNLOCK` | `rdi` = rwlock handle; releases one write hold and returns `0`, or `-1` if the caller is not the writer |
 | 26 | `SYS_SETPRIO` | `rdi` = target PID (`0` = self), `rsi` = priority `0-15`; sets the task's scheduling priority and re-runs the scheduler selection immediately. Returns `0`, or `-1` for a stale or non-existent PID. Zombies and dead slots are rejected |
 | 27 | `SYS_GETPRIO` | `rdi` = target PID (`0` = self); returns the task's current priority, or `-1` for a stale or non-existent PID |
+| 28 | `SYS_PUT_PIXEL` | `rdi` = x, `rsi` = y, `rdx` = color (`0x00RRGGBB`); draws one pixel and returns `0`, or `-1` if out of bounds (`y < 2` is reserved for the text console) |
+| 29 | `SYS_FILL_RECT` | `rdi` = x, `rsi` = y, `rdx` = w, `r10` = h, `r8` = color; fills a rectangle clamped to the screen and returns `0`, or `-1` on zero size/out-of-bounds position |
+| 30 | `SYS_BLIT` | `rdi` = pixel buffer, `rsi` = src width, `rdx` = src height, `r10` = dst x, `r8` = dst y; validates the buffer with `usercopy`, copies row-major `0x00RRGGBB` pixels clipped to the screen, and returns `0` or `-1` |
+| 31 | `SYS_DRAW_TEXT` | `rdi` = x, `rsi` = y, `rdx` = NUL-terminated string, `r10` = color; copies the string (max 256 chars) with `usercopy` and draws it with the 8×8 font (`\n` supported); returns `0` or `-1` |
 
 Unknown numbers return `-1`.
+
+- **Framebuffer syscalls**: syscalls 28–31 are the only path by which user programs can affect the frame; user code passes coordinates, colors and (for `blit`/`draw_text`) user buffers, never frame addresses. The kernel validates every buffer page with `usercopy` and clamps rectangles/blits to `width × height`; rows 0–1 stay reserved for the VGA text console while the display is in text mode. The boot syscall self-test rejects an out-of-bounds pixel, a zero-sized rectangle, a kernel-space blit buffer and a kernel-space text string.
 
 - **Blocking console input**: `SYS_READ(0, ...)` registers the task as a keyboard reader, blocks it in the scheduler, and is woken when a key is enqueued. The shell's input drain is suppressed while any ring 3 reader is registered, so keystrokes go to the waiting process.
 - **Per-process file descriptors**: each task owns an 8-entry `fd::Entry` table (`kernel/fd.*`) initialized to fd 0 = console input and fd 1/2 = console output. `SYS_OPEN` stores a path and offset; `SYS_READ` on a file descriptor reads from that offset via `fs::read_at()` and advances it; `SYS_CLOSE` frees the slot. Children get a fresh table (no descriptor inheritance), and descriptors are read-only.
@@ -191,7 +199,7 @@ Any failure frees what was allocated and reports a specific error message. `proc
 | User mode | `kernel/ring3.*`, `kernel/usercopy.*`, `kernel/user_program*.asm`, `kernel/stack_overflow_program*.asm` |
 | Storage | `kernel/ata.*`, `kernel/fs.*` |
 | Executables | `kernel/elf.*`, `kernel/process.*`, `kernel/demo_elf.asm`, `kernel/user_link.ld` |
-| Drivers and apps | `kernel/vga.*`, `kernel/keyboard.*`, `kernel/shell.*`, `kernel/snake.*` |
+| Drivers and apps | `kernel/vga.*`, `kernel/fb.*`, `kernel/fb_font.*`, `kernel/keyboard.*`, `kernel/shell.*`, `kernel/snake.*` |
 | Shared headers | `include/io.hpp`, `include/stdint.hpp`, `include/stddef.hpp`, `include/version.hpp` (single version string) |
 
 ## 10. Limitations
@@ -200,7 +208,7 @@ Summarized from the code; the full list lives in the [README](../README.md#known
 
 - Single core, priority-band round robin (0..15, all tasks default to 0). Mutexes, semaphores, condition variables and read/write locks support blocking, timed and non-blocking/notification operations as applicable and are exposed to ring 3 through per-process handles (16-object global pool, up to 8 handles per process, inherited by `spawn` children).
 - Memory management covers the first 1 GiB of RAM only.
-- Twenty-seven syscalls; ring 3 can start a child with `spawn` (arguments and environment included), reap one with `waitpid`, block on console input, open up to five read-only file descriptors per process, and use mutex/semaphore/condvar/rwlock handles. The shell's `wait` reaps any child.
+- Thirty-one syscalls; ring 3 can start a child with `spawn` (arguments and environment included), reap one with `waitpid`, block on console input, open up to five read-only file descriptors per process, use mutex/semaphore/condvar/rwlock handles, and draw to the framebuffer (`put_pixel`/`fill_rect`/`blit`/`draw_text`). The shell's `wait` reaps any child.
 - Static ELF64 only: `ET_EXEC` or relocational-free static `ET_DYN` (PIE, loaded at the fixed 32 GiB base). No ELF relocations are processed and there is no dynamic linker (`PT_INTERP` is rejected). 64 KiB maximum, fixed 16 KiB stack.
 - VenomFS is flat, with 64 files and at most 4 extents per file, on a fixed 16 MiB area. The FAT32 volume after it is mounted read-only by `kernel/fat32.cpp` (8.3 names, no LFN).
-- PIC, PS/2 and VGA text mode only.
+- PIC, PS/2 keyboard and VGA text mode for the active display; the 1024×768×32 linear framebuffer is mapped and drawable but the display mode is not switched yet (rows 0–1 reserved for the text buffer). No mouse or networking.

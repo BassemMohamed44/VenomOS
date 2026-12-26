@@ -1,6 +1,7 @@
 #include "interrupts.hpp"
 
 #include "../include/io.hpp"
+#include "fb.hpp"
 #include "fd.hpp"
 #include "fs.hpp"
 #include "heap.hpp"
@@ -66,6 +67,10 @@ constexpr uint64_t SYS_SYNC_READUNLOCK = 24; // (handle) -> 0, or -1.
 constexpr uint64_t SYS_SYNC_WRITEUNLOCK = 25; // (handle) -> 0, or -1.
 constexpr uint64_t SYS_SETPRIO = 26; // (pid, 0..15) -> 0, or -1. pid 0 = self.
 constexpr uint64_t SYS_GETPRIO = 27; // (pid) -> current priority, or -1. pid 0 = self.
+constexpr uint64_t SYS_PUT_PIXEL = 28; // (x, y, color) -> 0, or -1.
+constexpr uint64_t SYS_FILL_RECT = 29; // (x, y, w, h=r10, color=r8) -> 0, or -1.
+constexpr uint64_t SYS_BLIT = 30;      // (user_pixels, src_w, src_h, dst_x=r10, dst_y=r8) -> 0, or -1.
+constexpr uint64_t SYS_DRAW_TEXT = 31; // (x, y, user_str, color=r10) -> 0, or -1.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -518,6 +523,114 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                              : SYS_ERROR;
             break;
         }
+        case SYS_PUT_PIXEL: {
+            // Rows 0..1 are reserved for the VGA text console while in text mode.
+            if (!fb::ready() || frame->rdi >= fb::width() ||
+                frame->rsi < fb::SAFE_FIRST_ROW || frame->rsi >= fb::height()) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            fb::put_pixel(static_cast<uint32_t>(frame->rdi),
+                          static_cast<uint32_t>(frame->rsi),
+                          static_cast<uint32_t>(frame->rdx) & 0x00FFFFFFu);
+            frame->rax = 0;
+            break;
+        }
+        case SYS_FILL_RECT: {
+            const uint64_t width = fb::width();
+            const uint64_t height = fb::height();
+            if (!fb::ready() || frame->rdi >= width ||
+                frame->rsi < fb::SAFE_FIRST_ROW || frame->rsi >= height ||
+                frame->rdx == 0 || frame->r10 == 0) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            uint64_t w = frame->rdx;
+            uint64_t h = frame->r10;
+            if (w > width - frame->rdi) w = width - frame->rdi;
+            if (h > height - frame->rsi) h = height - frame->rsi;
+            fb::fill_rect(static_cast<uint32_t>(frame->rdi),
+                          static_cast<uint32_t>(frame->rsi),
+                          static_cast<uint32_t>(w),
+                          static_cast<uint32_t>(h),
+                          static_cast<uint32_t>(frame->r8) & 0x00FFFFFFu);
+            frame->rax = 0;
+            break;
+        }
+        case SYS_BLIT: {
+            const uint64_t width = fb::width();
+            const uint64_t height = fb::height();
+            const uint64_t src_w = frame->rsi;
+            const uint64_t src_h = frame->rdx;
+            const uint64_t dst_x = frame->r10;
+            const uint64_t dst_y = frame->r8;
+            if (!fb::ready() || src_w == 0 || src_h == 0 ||
+                src_w > width || src_h > height ||
+                dst_x >= width || dst_y < fb::SAFE_FIRST_ROW || dst_y >= height) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            const uintptr_t user_ptr = static_cast<uintptr_t>(frame->rdi);
+            if (!usercopy::validate_user_range(
+                    user_ptr, static_cast<size_t>(src_w * src_h * 4), false)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            uint64_t draw_w = src_w;
+            uint64_t draw_h = src_h;
+            if (draw_w > width - dst_x) draw_w = width - dst_x;
+            if (draw_h > height - dst_y) draw_h = height - dst_y;
+            bool ok = true;
+            for (uint64_t row = 0; row < draw_h && ok; ++row) {
+                for (uint64_t col = 0; col < draw_w; ++col) {
+                    uint32_t pixel = 0;
+                    const uintptr_t at = user_ptr +
+                        static_cast<uintptr_t>((row * src_w + col) * 4);
+                    if (!usercopy::copy_from_user(&pixel,
+                            reinterpret_cast<const void*>(at), 4)) {
+                        ok = false;
+                        break;
+                    }
+                    fb::put_pixel(static_cast<uint32_t>(dst_x + col),
+                                  static_cast<uint32_t>(dst_y + row),
+                                  pixel & 0x00FFFFFFu);
+                }
+            }
+            frame->rax = ok ? 0 : SYS_ERROR;
+            break;
+        }
+        case SYS_DRAW_TEXT: {
+            if (!fb::ready() || frame->rdi >= fb::width() ||
+                frame->rsi < fb::SAFE_FIRST_ROW || frame->rsi >= fb::height()) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            const uintptr_t user_str = static_cast<uintptr_t>(frame->rdx);
+            char text[257];
+            bool terminated = false;
+            for (size_t i = 0; i < sizeof(text); ++i) {
+                char c;
+                if (!usercopy::copy_from_user(&c,
+                        reinterpret_cast<const void*>(user_str + i), 1)) {
+                    break;
+                }
+                text[i] = c;
+                if (c == '\0') {
+                    terminated = true;
+                    break;
+                }
+            }
+            if (!terminated) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            fb::draw_text(static_cast<uint32_t>(frame->rdi),
+                          static_cast<uint32_t>(frame->rsi),
+                          text,
+                          static_cast<uint32_t>(frame->r10) & 0x00FFFFFFu);
+            frame->rax = 0;
+            break;
+        }
         default:
             frame->rax = static_cast<uint64_t>(-1);
             break;
@@ -820,6 +933,38 @@ bool syscall_self_test() {
     f.rax = SYS_SETPRIO;   // stale pid: any priority width is rejected
     f.rdi = 9;
     f.rsi = 3;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_PUT_PIXEL; // out-of-bounds pixel is rejected
+    f.rdi = 5000;
+    f.rsi = 10;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_FILL_RECT; // zero-sized rectangle is rejected
+    f.rdi = 10;
+    f.rsi = 10;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_BLIT;      // kernel-space pixel buffer is rejected
+    f.rdi = reinterpret_cast<uint64_t>(kernel_path);
+    f.rsi = 1;
+    f.rdx = 1;
+    f.r10 = 10;
+    f.r8 = 10;
+    handle_syscall(&f);
+    ok = ok && f.rax == SYS_ERROR;
+
+    f = {};
+    f.rax = SYS_DRAW_TEXT; // kernel-space string is rejected
+    f.rdi = 8;
+    f.rsi = 10;
+    f.rdx = reinterpret_cast<uint64_t>(kernel_path);
     handle_syscall(&f);
     ok = ok && f.rax == SYS_ERROR;
 

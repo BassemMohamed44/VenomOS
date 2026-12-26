@@ -27,7 +27,10 @@ synchronization primitives: `sync::Mutex` / `sync::Semaphore`), Phase E
 Phase I (scheduling priorities: 0..15 priority bands with
 `setprio`/`getprio` syscalls), Phase J (scheduler aging: effective
 priority rises while a task waits in Ready, so low-priority ready tasks
-cannot starve),
+cannot starve), Phase K (PIE/`ET_DYN` executables), Phase L (host-side
+`tools/mkvenomfs.py` staging tool), Phase M (Stage 12 framebuffer: VBE
+probe, mapped 1024×768×32 linear frame, 8×8 bitmap font, ring 3 drawing
+syscalls `put_pixel`/`fill_rect`/`blit`/`draw_text`),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1130,6 +1133,84 @@ policy.
   text, and `ls` to list both tool-staged files next to the
   kernel-seeded `hello.elf` and `hellopie.elf`.
 - The full ring 3 regression passed with the tool in place.
+
+## Phase M — Framebuffer (Stage 12)
+
+Stage 12 adds a real graphics surface without breaking the VGA text
+console that the shell and every ring 3 regression test read back through
+QEMU's `pmemsave 0xB8000`.
+
+### M.1 - VBE probe and mapped linear framebuffer (12.1)
+
+- `boot/vesa.asm` (included by `boot/stage2.asm`): uses BIOS `INT 10h`
+  `4F00`/`4F01` to enumerate VBE modes and finds a supported graphics
+  mode with a linear framebuffer, 1024×768, 32 bpp. It stores an 18-byte
+  record at `0x8F00`: magic `'VFB1'`, physical framebuffer address,
+  width, height, pitch, bpp, ok flag and VBE mode number.
+- **Deliberate design finding:** calling VBE `4F02` at boot switches the
+  display to graphics mode but makes the legacy VGA text aperture at
+  `0xB8000` read back as `0xFF` in QEMU, breaking all text-buffer tests.
+  Stage 2 therefore only *probes* the mode and leaves the display in VGA
+  text mode; switching modes through the VBE DISPI ports is deferred to
+  the GUI stages.
+- `kernel/fb.*`: reads the record, maps the frame (`pitch * height`,
+  3 MiB) into the kernel-only high-half window `0xFFFF800000000000`
+  with `PAGE_PRESENT | PAGE_WRITABLE | PAGE_NX` (never user-accessible),
+  fills the frame with the background color `0x00102040` and self-tests
+  pixel read-back. `paging::create_address_space()` now copies the
+  kernel PML4 entries 256..511 so every process address space can reach
+  the kernel window during syscalls.
+- **Text-console overlap:** in text mode the `0xB8000` aperture aliases
+  the first 8000 bytes of VRAM (QEMU stores each of the 80×25 text cells
+  in a 32-bit word, so the text buffer spans framebuffer rows 0–1), so
+  rows 0–1 are reserved (`SAFE_FIRST_ROW = 2`); the kernel fills rows
+  2..height-1 and rejects or skips writes at `y < 2` until the display is
+  switched.
+- Boot line: `Framebuffer : PASS (1024x768x32, phys 0xFD000000)` (or a
+  clear "not enabled" fallback if VBE is absent).
+- `tests/fb_boot_test.py`: boots QEMU, finds the physical address in the
+  boot line, reads it with `pmemsave`, and checks the background color
+  at row 2, absence of text-buffer '@' corruption, and the rendered
+  smoke-text pixels.
+
+### M.2 - Bitmap font and `draw_text` (12.2)
+
+- `kernel/fb_font.*`: a compact 95-character 8×8 bitmap font (760 bytes
+  of glyph data) covering printable ASCII `0x20..0x7E`, one byte per
+  row with bit 7 as the leftmost pixel.
+- `fb::draw_text(x, y, string, color)` renders glyphs into the frame,
+  advances 8 pixels per character, handles `\n`, and clips through
+  `put_pixel`. `fb::init()` draws a two-line smoke screen at `(8, 8)`
+  and `(8, 24)`, checked by `fb_boot_test.py`.
+
+### M.3 - Ring 3 drawing syscalls (12.3)
+
+- `kernel/interrupts.cpp`: four new syscalls, numbers 28–31:
+  - `SYS_PUT_PIXEL` — `(x, y, color)` in `rdi/rsi/rdx` -> `0` or `-1`.
+  - `SYS_FILL_RECT` — `(x, y, w, h, color)` in `rdi/rsi/rdx/r10/r8`,
+    clamped to the screen -> `0` or `-1`.
+  - `SYS_BLIT` — `(pixels, src_w, src_h, dst_x, dst_y)` with row-major
+    `0x00RRGGBB` pixels; the buffer is sized/checked with `usercopy`,
+    copied pixel by pixel and clipped at the screen edges.
+  - `SYS_DRAW_TEXT` — `(x, y, string, color)` in `rdi/rsi/rdx/r10`;
+    the NUL-terminated string (max 256 characters) is copied with
+    `usercopy` and rendered with `fb::draw_text`.
+- W^X stays intact: user programs never receive a pointer into the
+  frame; they pass coordinates, colors and user buffers only.
+- The boot syscall self-test adds rejection checks (out-of-bounds pixel,
+  zero-sized rectangle, kernel-space blit buffer, kernel-space text
+  string).
+- `tests/ring3_fb_test.py`: injects a ring 3 program into `hello.elf`
+  that calls all four syscalls and their error paths, prints `FBPASS`,
+  then reads the boot record at `0x8F00` and verifies the actual pixels
+  in the linear frame with `pmemsave` (single pixel, filled rectangle,
+  clamped rectangle at the right edge, 2×2 blit, text pixels, and the
+  reserved-text-rows (0–1) / bad-pointer rejections).
+- `fb_boot_test.py` and `ring3_fb_test.py` pass, as does the full
+  13-test regression (the 12 `ring3_*` QEMU tests plus `fb_boot_test.py`)
+  in two consecutive batch runs. Sizes stay within budget: stage 1 is
+  512 bytes, stage 2 is 3072 bytes, and `kernel_raw.bin` is 118,936 bytes
+  (limit 122,880).
 
 ## Folder structure
 ```

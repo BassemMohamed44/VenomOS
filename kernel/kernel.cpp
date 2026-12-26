@@ -14,6 +14,7 @@
 #include "task.hpp"
 #include "usercopy.hpp"
 #include "vga.hpp"
+#include "fb.hpp"
 #include "../include/version.hpp"
 
 extern "C" uint8_t demo_hello_start[];
@@ -28,6 +29,17 @@ void wait_real_ticks(uint64_t ticks_to_wait) {
     while (interrupts::ticks() - start < ticks_to_wait) {
         asm volatile("hlt" : : : "memory");
     }
+}
+
+void print_hex32(uint32_t value) {
+    char buf[9];
+    const char* digits = "0123456789ABCDEF";
+    for (int i = 7; i >= 0; --i) {
+        buf[i] = digits[value & 0xF];
+        value >>= 4;
+    }
+    buf[8] = 0;
+    vga::print(buf);
 }
 
 }
@@ -72,6 +84,18 @@ extern "C" void kernel_main()
     } else {
         vga::set_color(vga::Color::LightRed, vga::Color::Black);
         vga::print("FAIL\n");
+    }
+    vga::set_color(vga::Color::White, vga::Color::Black);
+
+    vga::print("Framebuffer       : ");
+    if (fb::init()) {
+        vga::set_color(vga::Color::LightGreen, vga::Color::Black);
+        vga::print("PASS (1024x768x32, phys 0x");
+        print_hex32(static_cast<uint32_t>(fb::phys_addr()));
+        vga::print(")\n");
+    } else {
+        vga::set_color(vga::Color::LightRed, vga::Color::Black);
+        vga::print("not enabled (VGA text mode stays active)\n");
     }
     vga::set_color(vga::Color::White, vga::Color::Black);
 

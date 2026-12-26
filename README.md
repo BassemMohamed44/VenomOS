@@ -1,7 +1,7 @@
 <div align="center">
   <img width="260" height="260" src="assets/VenomOS-3.png" alt="Venom-OS-icon"/>
   <h1 align="center">VenomOS 𝐕🕷️🕸️</h1>
-  <p align="center"> VenomOS is a 64-bit educational operating system built from scratch using Assembly (NASM) and Modern C++. It boots from a custom BIOS bootloader into a freestanding Long Mode kernel with physical/virtual memory management, a heap, preemptive multitasking, ring 3 user mode with per-process address spaces, a persistent filesystem (VenomFS), an ELF64 loader, system calls, an interactive shell, and a built-in Snake game.</p>
+  <p align="center"> VenomOS is a 64-bit educational operating system built from scratch using Assembly (NASM) and Modern C++. It boots from a custom BIOS bootloader into a freestanding Long Mode kernel with physical/virtual memory management, a heap, preemptive multitasking, ring 3 user mode with per-process address spaces, a persistent filesystem (VenomFS), an ELF64 loader, system calls, a VBE linear framebuffer with an 8×8 bitmap font and drawing syscalls, an interactive shell, and a built-in Snake game.</p>
 </div>
 
 <div align="center">
@@ -74,6 +74,7 @@ Everything boots directly from BIOS.
 - VGA text terminal with colors, scrolling and hardware cursor
 - IDT, remapped 8259 PIC, hardware interrupts (timer + PS/2 keyboard) and CPU exception handling
 - PS/2 keyboard driver (shift, caps lock, extended scancodes)
+- VBE/VESA probe in Stage 2 selects a 1024×768×32 linear framebuffer mode (without switching the display at boot), the kernel maps the 3 MiB frame into a kernel-only high-half window, fills and self-tests it, and exposes an 8×8 bitmap font plus ring 3 drawing syscalls (`put_pixel`, `fill_rect`, `blit`, `draw_text`)
 - Physical Memory Manager (bitmap frame allocator driven by the `E820` map)
 - Paging: 4 KiB mappings, page protection, per-process address spaces
 - Kernel heap (`kmalloc` / `kfree`) with block splitting, merging, and double-free / corruption detection
@@ -85,7 +86,7 @@ Everything boots directly from BIOS.
 - Synchronization primitives: FIFO `sync::Mutex` (recursive ownership, dead-owner hand-off, try-lock, timed lock), counting `sync::Semaphore` (try-take, timed take), `sync::Condvar` (timed wait with full recursion-depth restore, signal, broadcast) and writer-preferring `sync::RwLock` (recursive readers/writers, timed locks, dead-owner cleanup), exposed to ring 3 through a per-process handle table
 - Zombie reaping (`wait`), sleeping, blocking, and an always-ready idle task
 - Ring 3 user mode with a TSS and a per-task kernel stack (`RSP0`)
-- `int 0x80` system call interface (27 syscalls; see [System Calls](#system-calls))
+- `int 0x80` system call interface (31 syscalls; see [System Calls](#system-calls))
 - Validated user-pointer access (`usercopy`) so user code cannot trick the kernel into reading arbitrary memory
 - Ring 3 faults (`#GP`, page faults, invalid opcode, divide error, debug traps, stack overflow into a guard page) terminate only the offending process
 
@@ -116,6 +117,7 @@ Stage 2 Bootloader
  ├── Check CPU support (CPUID / Long Mode)
  ├── Load the kernel from disk into a temporary buffer
  ├── Detect the physical memory map (BIOS INT 15h, E820)
+ ├── Probe VBE for a 1024x768x32 linear framebuffer (INT 10h 4F00/4F01, mode left unchanged)
  ├── Enable A20
  ├── Load GDT (ring 0 + ring 3 segments + TSS descriptor)
  ├── Switch to Protected Mode
@@ -206,7 +208,7 @@ VenomOS
 
 # System Calls
 
-User programs enter the kernel with `int 0x80`. The syscall number goes in `rax`, arguments in `rdi`, `rsi` and `rdx`, and the result comes back in `rax` (`-1` on error; see [System calls](#system-calls) for the full table).
+User programs enter the kernel with `int 0x80`. The syscall number goes in `rax`, arguments in `rdi`, `rsi` and `rdx` (some drawing calls also use `r10` and `r8`), and the result comes back in `rax` (`-1` on error; see [System calls](#system-calls) for the full table).
 
 | Number | Name | Arguments | Behavior |
 |--------|------|-----------|----------|
@@ -238,6 +240,10 @@ User programs enter the kernel with `int 0x80`. The syscall number goes in `rax`
 | 25 | `SYS_SYNC_WRITEUNLOCK` | `rdi` = rwlock handle | Releases one write hold and returns `0`, or `-1` if the caller is not the writer |
 | 26 | `SYS_SETPRIO` | `rdi` = target PID (`0` = self), `rsi` = priority `0-15` | Sets the task's scheduling priority (higher runs before lower) and re-runs the scheduler immediately; returns `0`, or `-1` if the PID is stale or gone |
 | 27 | `SYS_GETPRIO` | `rdi` = target PID (`0` = self) | Returns the task's current priority, or `-1` if the PID is stale or gone |
+| 28 | `SYS_PUT_PIXEL` | `rdi` = x, `rsi` = y, `rdx` = color (`0x00RRGGBB`) | Draws one pixel in the linear framebuffer; returns `0`, or `-1` if out of bounds (rows 0–1 are reserved for the text console while in text mode) |
+| 29 | `SYS_FILL_RECT` | `rdi` = x, `rsi` = y, `rdx` = w, `r10` = h, `r8` = color | Fills a rectangle clamped to the screen; returns `0`, or `-1` on a zero-sized/out-of-bounds rectangle |
+| 30 | `SYS_BLIT` | `rdi` = pixel buffer, `rsi` = src width, `rdx` = src height, `r10` = dst x, `r8` = dst y | Copies a row-major buffer of 32-bit `0x00RRGGBB` pixels into the framebuffer (clipped at the screen edge); the buffer is validated with `usercopy`. Returns `0`, or `-1` on bad size/pointer/position |
+| 31 | `SYS_DRAW_TEXT` | `rdi` = x, `rsi` = y, `rdx` = string pointer, `r10` = color | Draws a NUL-terminated string (at most 256 characters, `\n` supported) with the 8×8 bitmap font; the string is copied with `usercopy`. Returns `0`, or `-1` on bad pointer/position |
 
 Any other number returns `-1`.
 
@@ -292,7 +298,7 @@ make run                                        # boot: `run myprog.elf`, `cat n
 
 # System calls
 
-User programs call `int 0x80` with the number in `rax` and arguments in `rdi`, `rsi`, `rdx`; the result comes back in `rax` (`-1` on error). User pointers are validated page by page.
+User programs call `int 0x80` with the number in `rax` and arguments in `rdi`, `rsi`, `rdx` (drawn rectangles/blits/text also use `r10` and `r8`); the result comes back in `rax` (`-1` on error). User pointers are validated page by page.
 
 | # | Name | Arguments | Result |
 |---|------|-----------|--------|
@@ -324,6 +330,10 @@ User programs call `int 0x80` with the number in `rax` and arguments in `rdi`, `
 | 25 | sync_writeunlock | rwlock handle | 0, or -1; only the writer may unlock |
 | 26 | setprio | pid (0 = self), priority 0-15 | 0, or -1; higher priority runs before lower, changes take effect immediately |
 | 27 | getprio | pid (0 = self) | current priority, or -1 for a stale or gone pid |
+| 28 | put_pixel | x, y, color | 0, or -1 if out of bounds; color is `0x00RRGGBB` |
+| 29 | fill_rect | x, y, w, h (r10), color (r8) | 0, or -1; rectangle is clamped to the screen, rows 0–1 are reserved for the VGA text console in text mode |
+| 30 | blit | pixels, src_w, src_h, dst_x (r10), dst_y (r8) | 0, or -1; copies a row-major buffer of 32-bit `0x00RRGGBB` pixels, clipped to the screen, pointer validated with `usercopy` |
+| 31 | draw_text | x, y, string, color (r10) | 0, or -1; draws a NUL-terminated string (max 256 chars, `\n` supported) with the 8×8 bitmap font |
 
 Each process has its own 8-entry descriptor table: `0` console input, `1`/`2` console output, and up to five read-only file descriptors with independent offsets. Descriptors are not inherited by children. Files are still read-only through descriptors; `write` and `readfile` remain path-based.
 
@@ -373,13 +383,14 @@ The image is booted as an IDE hard disk. On the first boot of a fresh image the 
 | Read/write locks (kernel `sync::RwLock`, ring 3 `sync_readlock`/`sync_writelock`/`sync_readunlock`/`sync_writeunlock`) | Complete |
 | Blocking keyboard input and per-process read-only file descriptors | Complete |
 | Syscall pointer validation (`usercopy`) | Complete |
+| Framebuffer (VBE 1024×768×32, 8×8 font, `put_pixel`/`fill_rect`/`blit`/`draw_text`) | Complete (text mode stays active; display switch comes with the GUI stages) |
 | Snake game | Complete (bonus) |
 
 Several items that earlier revisions of this README listed as "Planned" (Physical Memory Manager, Heap Allocator, Virtual Memory Manager, ATA Driver, Process Scheduler, Multitasking, User Mode, ELF Loader, System Calls) are implemented now. VenomFS is a custom filesystem, not FAT.
 
 ### Boot-time self-tests
 
-`kernel_main()` runs real checks at boot and prints `PASS` / `FAIL` for each: paging, syscall pointer validation, task lifecycle, kernel synchronization primitives, ring 3 stack selection, the ATA drive, the ELF loader and filesystem error handling. They run against the real kernel, not hardcoded strings.
+`kernel_main()` runs real checks at boot and prints `PASS` / `FAIL` for each: paging, framebuffer mapping/fill/read-back, syscall pointer validation, the syscall table, task lifecycle, kernel synchronization primitives, ring 3 stack selection, the ATA drive, the ELF loader and filesystem error handling. They run against the real kernel, not hardcoded strings.
 
 ---
 
@@ -397,7 +408,7 @@ These describe the code as it is today.
 - Single CPU core. Priority-band round robin (0..15, higher runs first, default 0) with a switch every 5 timer ticks over 128 task slots; a running task is never preempted by a lower-priority ready task, round-robin within a band prevents any band member from starving, and aging (one effective step per 10 ticks spent ready, up to +8, capped at 15) prevents a low-priority ready task from starving forever. The `idle` task never ages.
 - Mutexes support recursive locking, FIFO waiting, try-lock, timed lock and dead-owner hand-off; semaphores are counting with try-take and timed take; condition variables support timed wait, signal and broadcast; read/write locks support concurrent recursive readers, one recursive writer, writer preference, timed locks and dead-holder cleanup (without upgrading a reader to a writer). They are exposed to ring 3 through `sync_create`/`sync_lock`/`sync_unlock`/`sync_take`/`sync_release`/`sync_close`/`sync_wait`/`sync_signal`/`sync_broadcast`/`sync_readlock`/`sync_writelock`/`sync_readunlock`/`sync_writeunlock`; wait timeouts are counted in scheduler ticks.
 - Ring 3 programs can pass arguments and environment to `spawn` (16 arguments / 8 strings, 31 characters each) and reap a child with `waitpid`. A child that is never reaped stays a zombie until its parent exits (then `init` reaps it). The shell's `wait` reaps any child rather than a specific PID.
-- Twenty-seven syscalls exist (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`, `sync_readlock`, `sync_writelock`, `sync_readunlock`, `sync_writeunlock`, `setprio`, `getprio`). Console reads block until a key arrives; shell input consumption pauses while a ring 3 reader is waiting so keys are not stolen. Each process has up to five read-only file descriptors with independent sequential offsets; descriptors are not inherited and there is no write, seek or directory descriptor. Synchronization objects come from a global pool of 16 objects; each process holds up to 8 sync handles, inherited across `spawn`.
+- Thirty-one syscalls exist (`exit`, `write`, `sleep`, `getpid`, `getppid`, `uptime`, `read`, `filesize`, `readfile`, `spawn`, `waitpid`, `open`, `close`, `sync_create`, `sync_lock`, `sync_unlock`, `sync_take`, `sync_release`, `sync_close`, `sync_wait`, `sync_signal`, `sync_broadcast`, `sync_readlock`, `sync_writelock`, `sync_readunlock`, `sync_writeunlock`, `setprio`, `getprio`, `put_pixel`, `fill_rect`, `blit`, `draw_text`). Console reads block until a key arrives; shell input consumption pauses while a ring 3 reader is waiting so keys are not stolen. Each process has up to five read-only file descriptors with independent sequential offsets; descriptors are not inherited and there is no write, seek or directory descriptor. Synchronization objects come from a global pool of 16 objects; each process holds up to 8 sync handles, inherited across `spawn`.
 - Executables must be static ELF64: either `ET_EXEC` or a relocation-free static PIE (`ET_DYN`, loaded at the fixed 32 GiB base). No ELF relocations are processed and dynamically linked files (`PT_INTERP`) are rejected. At most 64 KiB, at most 16 `PT_LOAD` segments, and a fixed 16 KiB user stack with a guard page.
 - A fault in ring 3 terminates that process with exit code `-1`. A CPU exception in the kernel itself halts the machine.
 
@@ -408,7 +419,7 @@ These describe the code as it is today.
 
 **Hardware**
 
-- 8259 PIC only (no APIC), PS/2 keyboard only, VGA text mode only. No mouse, USB, networking or graphics.
+- 8259 PIC only (no APIC), PS/2 keyboard only. The display still boots into VGA text mode: the 1024×768×32 linear framebuffer is probed, mapped and drawable from kernel and ring 3, with framebuffer rows 0–1 (the first 8 KiB that back the text buffer) reserved; switching the display to graphics mode (VBE DISPI ports) comes with the GUI stages. No mouse, USB or networking yet.
 
 **Build and tooling**
 

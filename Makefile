@@ -29,6 +29,8 @@ KERNEL_OBJS := \
 	$(BUILD_DIR)/kernel_entry.o \
 	$(BUILD_DIR)/kernel.o \
 	$(BUILD_DIR)/vga.o \
+	$(BUILD_DIR)/fb.o \
+	$(BUILD_DIR)/fb_font.o \
 	$(BUILD_DIR)/keyboard.o \
 	$(BUILD_DIR)/interrupts.o \
 	$(BUILD_DIR)/interrupts_asm.o \
@@ -76,7 +78,7 @@ $(STAGE1_BIN): $(STAGE1_SRC) $(BOOT_DIR)/print.asm $(BOOT_DIR)/disk.asm | $(BUIL
 	fi
 	@echo "[OK] stage1.bin is exactly 512 bytes"
 
-$(STAGE2_BIN): $(STAGE2_SRC) $(BOOT_DIR)/print.asm $(BOOT_DIR)/a20.asm $(BOOT_DIR)/gdt.asm $(BOOT_DIR)/disk.asm $(BOOT_DIR)/mmap.asm | $(BUILD_DIR)
+$(STAGE2_BIN): $(STAGE2_SRC) $(BOOT_DIR)/print.asm $(BOOT_DIR)/a20.asm $(BOOT_DIR)/gdt.asm $(BOOT_DIR)/disk.asm $(BOOT_DIR)/mmap.asm $(BOOT_DIR)/vesa.asm | $(BUILD_DIR)
 	$(ASM) -f bin -I $(BOOT_DIR)/ $(STAGE2_SRC) -o $(STAGE2_BIN)
 	@size=$$(stat -c%s $(STAGE2_BIN)); \
 	if [ "$$size" -ne 3072 ]; then \
@@ -88,16 +90,22 @@ $(STAGE2_BIN): $(STAGE2_SRC) $(BOOT_DIR)/print.asm $(BOOT_DIR)/a20.asm $(BOOT_DI
 $(BUILD_DIR)/kernel_entry.o: $(KERNEL_DIR)/kernel_entry.asm | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/kernel_entry.asm -o $(BUILD_DIR)/kernel_entry.o
 
-$(BUILD_DIR)/kernel.o: $(KERNEL_DIR)/kernel.cpp $(KERNEL_DIR)/kernel.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/ata.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/usercopy.hpp $(KERNEL_DIR)/ring3.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/kernel.o: $(KERNEL_DIR)/kernel.cpp $(KERNEL_DIR)/kernel.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/ata.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/usercopy.hpp $(KERNEL_DIR)/ring3.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/kernel.cpp -o $(BUILD_DIR)/kernel.o
 
 $(BUILD_DIR)/vga.o: $(KERNEL_DIR)/vga.cpp $(KERNEL_DIR)/vga.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/vga.cpp -o $(BUILD_DIR)/vga.o
 
+$(BUILD_DIR)/fb.o: $(KERNEL_DIR)/fb.cpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fb_font.hpp $(KERNEL_DIR)/paging.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/fb.cpp -o $(BUILD_DIR)/fb.o
+
+$(BUILD_DIR)/fb_font.o: $(KERNEL_DIR)/fb_font.cpp $(KERNEL_DIR)/fb_font.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/fb_font.cpp -o $(BUILD_DIR)/fb_font.o
+
 $(BUILD_DIR)/keyboard.o: $(KERNEL_DIR)/keyboard.cpp $(KERNEL_DIR)/keyboard.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/keyboard.cpp -o $(BUILD_DIR)/keyboard.o
 
-$(BUILD_DIR)/interrupts.o: $(KERNEL_DIR)/interrupts.cpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/fd.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/syncobj.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/usercopy.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/interrupts.o: $(KERNEL_DIR)/interrupts.cpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fd.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/syncobj.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/usercopy.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/interrupts.cpp -o $(BUILD_DIR)/interrupts.o
 
 $(BUILD_DIR)/interrupts_asm.o: $(KERNEL_DIR)/interrupts.asm | $(BUILD_DIR)

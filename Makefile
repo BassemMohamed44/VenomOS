@@ -190,6 +190,28 @@ $(BUILD_DIR)/demo_hello_pie.elf: $(BUILD_DIR)/demo_elf_obj.o | $(BUILD_DIR)
 $(BUILD_DIR)/demo_pie_hello_blob.o: $(KERNEL_DIR)/demo_pie_hello_blob.asm $(BUILD_DIR)/demo_hello_pie.elf | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/demo_pie_hello_blob.asm -o $(BUILD_DIR)/demo_pie_hello_blob.o
 
+# A second static PIE used by the host-tooling tests: built from
+# demo_piething.asm, which is never embedded in the kernel.
+$(BUILD_DIR)/demo_piething.o: $(KERNEL_DIR)/demo_piething.asm | $(BUILD_DIR)
+	$(ASM) -f elf64 $(KERNEL_DIR)/demo_piething.asm -o $(BUILD_DIR)/demo_piething.o
+
+$(BUILD_DIR)/demo_piething_pie.elf: $(BUILD_DIR)/demo_piething.o | $(BUILD_DIR)
+	$(LD) -m elf_x86_64 -pie -static --no-dynamic-linker -z noexecstack \
+		-o $(BUILD_DIR)/demo_piething_pie.elf $(BUILD_DIR)/demo_piething.o
+
+.PHONY: install-programs test-mkvenomfs
+
+# Stage user programs into the VenomFS area of the image built by `make`,
+# using the host-side tool - no kernel rebuild needed. Each FILES entry is
+# NAME=SRC as the tool expects, for example:
+#   make install-programs FILES=piething.elf=build/demo_piething_pie.elf
+install-programs: $(IMAGE)
+	python3 tools/mkvenomfs.py $(IMAGE) $(FILES)
+
+# Host-side test of tools/mkvenomfs.py (needs only python3, no QEMU).
+test-mkvenomfs:
+	python3 tools/mkvenomfs_test.py
+
 $(KERNEL_ELF): $(KERNEL_OBJS) $(KERNEL_DIR)/linker.ld
 	$(LD) -m elf_x86_64 -z noexecstack -T $(KERNEL_DIR)/linker.ld -nostdlib -o $(KERNEL_ELF) $(KERNEL_OBJS)
 

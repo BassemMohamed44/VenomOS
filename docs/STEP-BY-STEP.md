@@ -1065,6 +1065,72 @@ scope.
 - The full ring 3 regression passed with the loader change in place.
 The raw kernel is 118,936 of the new 122,880-byte (120 KiB) budget.
 
+## Phase L — Host-side tool for staging programs on disk
+
+The kernel seeds `hello.elf` and `hellopie.elf` at boot (Phases G and
+K), so there was no way to put *your own* program on the disk. This
+phase adds `tools/mkvenomfs.py`, a host-side tool that adds (or
+replaces) files inside the VenomFS area of a built image - no kernel
+change, no rebuild. It is written against the kernel's on-disk format
+in `kernel/fs.cpp` as the source of truth and mirrors its allocation
+policy.
+
+### L.1 - Format mirror (tools/mkvenomfs.py)
+
+- The superblock at sector 256 (magic "VNFS", version 2); a fresh
+  image without one gets the whole VenomFS area stamped the same way
+  the kernel's first-boot `format()` stamps it.
+- 64 packed 72-byte `FileEntry`s in sectors 257..265 (32-byte
+  NUL-terminated name, u32 size, u8 extent count, u8 used, u16
+  reserved, four extents). The eight extent fields are interleaved
+  `start0,count0,start1,count1,...` exactly as C lays out
+  `Extent{start_lba; block_count} extents[4]`.
+- An 8-sector bitmap in 266..273 over the 32,494 data blocks from
+  sector 274, rebuilt from the file table (bit set = in use), the way
+  `fs::init` rebuilds it at mount time.
+- Allocation uses the same policy as `fs::write`: one contiguous run
+  (`find_free_run`), else up to four runs from the front of the free
+  list (`find_free_extents`). A name over 31 characters, a full
+  table, or no space is refused before the image is touched - every
+  file is staged in memory and the image is written only if all of
+  them fit.
+- Replace-or-create reuses the freed table slot, exactly like the
+  kernel does, and the FAT32 volume at sector 32768 is left
+  byte-identical.
+- Makefile: `install-programs` runs the tool on `build/venomos.img`
+  (e.g. `make install-programs
+  FILES=piething.elf=build/demo_piething_pie.elf`) and
+  `test-mkvenomfs` runs the host-side test.
+
+### L.2 - A program that was never inside the kernel
+
+- `kernel/demo_piething.asm`: a second position-independent demo that
+  prints a unique message and exits 7, linked by new Makefile rules
+  into `build/demo_piething_pie.elf` (`ld -pie -static`, a true
+  ET_DYN). It is deliberately NOT embedded in the kernel and takes no
+  kernel budget; the only road it takes onto VenomFS is the host tool.
+- The kernel itself is untouched: `hello.elf` and `hellopie.elf` are
+  still seeded from the embedded blobs at boot.
+
+### L.3 - Verification
+
+- `tools/mkvenomfs_test.py` (`make test-mkvenomfs`, python3 only, no
+  QEMU): re-parses the on-disk structures with struct code written
+  independently of the tool. Covers fresh-format plus write, replace
+  (same slot, old blocks freed, other file undamaged), a 32-char-name
+  refusal, and a four-isolated-1-block-islands scenario where a
+  4-block file must land as four 1-block extents while a 20-block
+  file is refused - plus the byte-identical FAT tail and a
+  too-small-image refusal.
+- `tests/ring3_hosttool_test.py` (QEMU end-to-end): builds the image,
+  links `build/demo_piething_pie.elf`, stages `piething.elf` plus a
+  plain text file `hostnote.txt` with the tool, boots, and expects
+  `run piething.elf` to print the tool-only message with `wait`
+  reporting exit code 7, `cat hostnote.txt` to print the host-written
+  text, and `ls` to list both tool-staged files next to the
+  kernel-seeded `hello.elf` and `hellopie.elf`.
+- The full ring 3 regression passed with the tool in place.
+
 ## Folder structure
 ```
 VenomOS/
@@ -1082,13 +1148,14 @@ VenomOS/
 │   │   sync.cpp/.hpp, syncobj.cpp/.hpp, fd.cpp/.hpp,
 │   │   ata.cpp/.hpp, fs.cpp/.hpp,
 │   │   process.cpp/.hpp, elf.cpp/.hpp, demo_elf.asm,
-│   │   demo_hello_blob.asm, demo_pie_hello_blob.asm, user_link.ld,
-│   │   linker.ld
+│   │   demo_piething.asm, demo_hello_blob.asm,
+│   │   demo_pie_hello_blob.asm, user_link.ld, linker.ld
+├── tools/        (host-side: mkvenomfs.py, mkvenomfs_test.py,
+│   │   mkfat32.py, fatroot/)
+├── tests/        (QEMU end-to-end and host-side test scripts)
 ├── include/
 │   ├── io.hpp, stdint.hpp, stddef.hpp
 ├── docs/         (ARCHITECTURE.md, ROADMAP.md, STEP-BY-STEP.md)
-├── .github/workflows/  (CI workflow)
-├── example.github/  (issue and PR templates)
 ├── build/        (generated, not committed)
 ├── Makefile
 └── README.md
@@ -1224,9 +1291,10 @@ shell task itself to sleep for real, ~18 ticks/second), **`sync`**
   again afterward.
 
 ## Next phase ideas (not started)
-Dynamic linking/PIE support, a host-side tool for putting
-programs on the disk image, or growing VenomFS toward directories and
-chained allocation beyond 4 extents per file.
+Dynamic linking (the last remaining Executables item, after Phase K's
+PIE/ET_DYN support and Phase L's host-staging tool), or growing
+VenomFS toward directories and chained allocation beyond 4 extents
+per file.
 
 NX enforcement and syscall pointer validation, which earlier versions
 of this list named, are done. See [ROADMAP.md](ROADMAP.md) for the

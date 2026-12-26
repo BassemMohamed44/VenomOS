@@ -32,6 +32,7 @@ The status below reflects the code in the repository. Architecture details are i
 - Read-only FAT32 driver and a host tool (`tools/mkfat32.py`) that builds the volume; host-side tests via `make test-fat32`
 - **ELF64 loader** with hardened validation (`W^X`, bounds and overlap checks, user-space range checks) and NX applied to non-executable segments
 - **PIE (position-independent) executables**: `ET_DYN` static PIEs are loaded at a fixed 32 GiB base by adding one relocation delta to every `PT_LOAD` segment and the entry point; all bounds/overlap/entry checks run on the post-relocation addresses; metadata `PT_PHDR`/`PT_DYNAMIC` headers are skipped; `PT_INTERP` (genuine dynamic linking) is still rejected
+- **Host-side tool to stage programs on the disk image**: `tools/mkvenomfs.py` (run via `make install-programs`) adds or replaces files in the VenomFS area of a built image, mirroring the kernel's on-disk format and allocation policy; host-side test `make test-mkvenomfs`, QEMU end-to-end test `tests/ring3_hosttool_test.py`
 - Interactive shell, including `ps`, `wait`, `sleep`, `run`, `meminfo`, `memtest`
 - Snake game (bonus)
 - Boot-time self-tests (paging, usercopy, task lifecycle, synchronization primitives, ring 3, ELF loader, filesystem)
@@ -47,7 +48,6 @@ The status below reflects the code in the repository. Architecture details are i
 **Executables**
 
 - Dynamic linking support (`PT_INTERP` / the `/lib/ld*` loader — no ELF relocations are processed; only static PIEs execute)
-- A host-side tool to put programs on the disk image
 
 **Storage**
 

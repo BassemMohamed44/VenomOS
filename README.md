@@ -162,9 +162,12 @@ VenomOS
 │   ├── ata.*, fs.*                    Disk driver and VenomFS
 │   ├── elf.*, process.*               ELF64 validation and process loading
 │   ├── shell.*, snake.*               Shell and Snake game
-│   └── user_program*.asm, demo_elf.asm, demo_hello_blob.asm,
-│       stack_overflow_program*.asm    Ring 3 demo programs
+│   └── user_program*.asm, demo_elf.asm, demo_piething.asm,
+│       demo_hello_blob.asm, stack_overflow_program*.asm   Ring 3 demo programs
 │
+├── tools/                  Host-side tools: mkvenomfs.py (+ test),
+│                           mkfat32.py, fatroot/ (FAT32 seed files)
+├── tests/                  QEMU end-to-end and host-side test scripts
 ├── include/                io.hpp, stdint.hpp, stddef.hpp, version.hpp (version string)
 ├── docs/                   Architecture, roadmap, step-by-step design notes
 ├── .github/workflows/      CI workflow (build + host tests)
@@ -268,6 +271,21 @@ make check-clean       # fails if git tracks any generated output (build/, *.o, 
 
 The second part of the disk is a standard FAT32 volume, so files can be prepared on the host. Put files in `tools/fatroot/` (8.3 names) and rebuild; in the shell use `fat ls [path]` and `fat cat <path>`. The driver (`kernel/fat32.cpp`) mounts it at boot and checks `FATTEST.TXT`. Limits: read-only, 8.3 names only (long file names are skipped), 512-byte sectors, no write support, and programs still cannot be started from it (`run` uses VenomFS). `make test-fat32` runs host-side tests, including fragmented files and corrupted volumes, with only `g++` and `python3`.
 
+# Adding your own programs to the disk image
+
+`hello.elf` and `hellopie.elf` are seeded into VenomFS by the kernel at every boot, but you can also stage your own programs (or any plain files) onto the built image from the host, with no kernel change or rebuild:
+
+```bash
+make                                            # build build/venomos.img
+make build/demo_piething_pie.elf                # example: build a static PIE
+python3 tools/mkvenomfs.py build/venomos.img \
+    myprog.elf=build/demo_piething_pie.elf \
+    note.txt=path/to/any/text.txt
+make run                                        # boot: `run myprog.elf`, `cat note.txt`, `ls`
+```
+
+`tools/mkvenomfs.py` (also `make install-programs FILES=name=src`) writes the kernel's on-disk format directly: up to 64 files, 31-character names, one contiguous run of blocks or up to 4 extents per file, replacing an existing name in place and freeing its old blocks. The FAT32 volume is left byte-identical. `make test-mkvenomfs` runs a host-side structural test, and `tests/ring3_hosttool_test.py` does the full end-to-end check in QEMU.
+
 # Running programs with arguments
 
 `run <file> [args...]` starts an ELF from VenomFS. The process gets the standard System V x86-64 entry stack: at `_start`, `RSP` is 16-byte aligned and points at `argc`, then `argv[0..argc-1]`, a NULL, `envp[...]`, a NULL, and an `AT_NULL` auxv pair. `argv[0]` is the file name; the shell passes `OS=VenomOS` and `SHELL=venomsh` as the environment. Limits: 16 arguments, 8 environment strings, 2 KiB in total. No registers carry arguments. `hello.elf` prints its arguments, e.g. `run hello.elf one two`.
@@ -319,7 +337,7 @@ make run-headless   # no display, serial console on stdio
 make clean          # remove build/ (this also discards the disk image and every file in VenomFS)
 ```
 
-The image is booted as an IDE hard disk. On the first boot of a fresh image the kernel formats VenomFS automatically. Files then persist across reboots for as long as you keep the same image. `hello.elf` (static `ET_EXEC`) and `hellopie.elf` (static PIE) are both rewritten into VenomFS on every boot; try `run hello.elf`, `run hello.elf one two`, or `run hellopie.elf`.
+The image is booted as an IDE hard disk. On the first boot of a fresh image the kernel formats VenomFS automatically. Files then persist across reboots for as long as you keep the same image. `hello.elf` (static `ET_EXEC`) and `hellopie.elf` (static PIE) are both rewritten into VenomFS on every boot; try `run hello.elf`, `run hello.elf one two`, or `run hellopie.elf`. Other files staged with `tools/mkvenomfs.py` (see [Adding your own programs](#adding-your-own-programs-to-the-disk-image)) stay put across rebuilds and reboots.
 
 ---
 
@@ -385,7 +403,7 @@ These describe the code as it is today.
 
 **Storage**
 
-- VenomFS is flat (no directories) and limited to 64 files, 31-character names and 4 extents per file, on a fixed 16 MiB area. Executables reach it through the kernel (as `hello.elf` does). The separate FAT32 volume is read-only, 8.3 names only, and cannot run programs yet.
+- VenomFS is flat (no directories) and limited to 64 files, 31-character names and 4 extents per file, on a fixed 16 MiB area. Files reach it from the shell (`write`), from the kernel at seed time (as `hello.elf` does), or from the host with `tools/mkvenomfs.py`. VenomFS itself is read-only from the shell except through `write` (path-based create/overwrite) and `rm`; there is no write syscall yet. The separate FAT32 volume is read-only, 8.3 names only, and cannot run programs yet.
 - The ATA driver is polling PIO on the primary master drive only.
 
 **Hardware**
@@ -400,7 +418,7 @@ These describe the code as it is today.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the full list. Near-term candidates:
 
-- A host-side tool to place programs on the disk image
+- Dynamic linking support under Executables (the last remaining item there)
 - Non-contiguous VenomFS growth beyond four extents, and directories
 
 ---

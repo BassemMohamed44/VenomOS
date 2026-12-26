@@ -34,7 +34,7 @@ Stage 1 ──► Stage 2 ──► Protected Mode ──► Long Mode
 | 7 | `boot/stage2.asm` | Exports the TSS address, its GDT descriptor address and the TSS selector to a fixed location so the kernel can finish TSS setup at runtime. |
 | 8 | `kernel/kernel_entry.asm` | Jumps to `kernel_main()`. |
 
-The disk image is `stage1` (512 bytes) + `stage2` (exactly 3072 bytes) + the kernel padded to a fixed budget of 224 sectors (112 KiB), then extended to 16 MiB; a 34 MiB FAT32 volume (built by `tools/mkfat32.py`) follows at sector 32768. The `Makefile` fails the build if any of these sizes is exceeded.
+The disk image is `stage1` (512 bytes) + `stage2` (exactly 3072 bytes) + the kernel padded to a fixed budget of 240 sectors (120 KiB), then extended to 16 MiB; a 34 MiB FAT32 volume (built by `tools/mkfat32.py`) follows at sector 32768. The `Makefile` fails the build if any of these sizes is exceeded.
 
 ### `kernel_main()` sequence
 
@@ -163,10 +163,10 @@ A small custom filesystem: flat namespace, up to 64 files, 31-character names, a
 `process::run(filename)`:
 
 1. Read the file from VenomFS (at most 64 KiB).
-2. `elf::validate()` checks, among other things: ELF magic, 64-bit little-endian x86-64, `ET_EXEC` only, program header table bounds and size, at most 16 `PT_LOAD` segments, supported header types only (`PT_LOAD`, `PT_NULL`, `PT_GNU_STACK`), no segment that is both writable and executable, `p_memsz >= p_filesz`, no offset or address overflow, segments inside user space (at or above `0x40000000`, below the canonical limit), valid alignment, no overlapping segments, and an entry point inside a loaded segment.
-3. Create a new address space and map every `PT_LOAD` segment page by page: frames are zero-filled, `p_filesz` bytes are copied in (the rest is `.bss`), and permissions come from `p_flags` (`USER` + `OWNED`, writable only if `PF_W`, `NX` unless `PF_X`).
+2. `elf::validate()` checks, among other things: ELF magic, 64-bit little-endian x86-64, `ET_EXEC` or static `ET_DYN` (PIE) only (`ET_REL` and any other kind are rejected), program header table bounds and size, at most 16 `PT_LOAD` segments, supported header types only (`PT_LOAD`, `PT_NULL`, `PT_GNU_STACK`, and for PIEs the informational metadata headers `PT_PHDR`/`PT_DYNAMIC` — never mapped or honoured; `PT_INTERP` is always rejected because it would require a dynamic linker), no segment that is both writable and executable, `p_memsz >= p_filesz`, no offset or address overflow, segments inside user space (at or above `0x40000000`, below the canonical limit), valid alignment, no overlapping segments, and an entry point inside a loaded segment. For PIEs every segment and the entry point are first shifted by the fixed load delta `PIE_BASE - USER_SPACE_MIN` (`0x800000000 - 0x400000 00`), and **all** of those address checks run on the post-relocation values, so a malicious PIE cannot escape user space or land inside kernel memory.
+3. Create a new address space and map every `PT_LOAD` segment page by page at `p_vaddr + delta` (`delta` is `0` for `ET_EXEC`): frames are zero-filled, `p_filesz` bytes are copied in at their file offsets, the rest is `.bss`, and permissions come from `p_flags` (`USER` + `OWNED`, writable only if `PF_W`, `NX` unless `PF_X`).
 4. Map a 16 KiB user stack at `0x7FFFF000`, with an unmapped guard page just below it at `0x7FFFE000`.
-5. `task::create_process()` with the ELF's real `e_entry`. When scheduled, the task sets up the TSS and enters ring 3.
+5. `task::create_process()` with the ELF's real `e_entry` (plus the same relocation delta for PIEs). When scheduled, the task sets up the TSS and enters ring 3.
 
 Any failure frees what was allocated and reports a specific error message. `process::spawn(filename, argc, argv, envc, envp, &pid)` runs the same path silently for `SYS_SPAWN` and returns the child PID. The syscall layer first copies the user `argv[]`/`envp[]` arrays byte by byte into kernel heap buffers (each pointer validated, like `copy_user_path`), passes the copies to `spawn`, and frees them again on every path. Load buffers are allocated from the kernel heap per call, and interrupts stay off for the whole load, so a ring 3 `spawn` cannot interleave with the shell's `run` through shared static buffers or ATA I/O.
 
@@ -201,6 +201,6 @@ Summarized from the code; the full list lives in the [README](../README.md#known
 - Single core, priority-band round robin (0..15, all tasks default to 0). Mutexes, semaphores, condition variables and read/write locks support blocking, timed and non-blocking/notification operations as applicable and are exposed to ring 3 through per-process handles (16-object global pool, up to 8 handles per process, inherited by `spawn` children).
 - Memory management covers the first 1 GiB of RAM only.
 - Twenty-seven syscalls; ring 3 can start a child with `spawn` (arguments and environment included), reap one with `waitpid`, block on console input, open up to five read-only file descriptors per process, and use mutex/semaphore/condvar/rwlock handles. The shell's `wait` reaps any child.
-- Static `ET_EXEC` ELF64 only, 64 KiB maximum, fixed 16 KiB stack.
+- Static ELF64 only: `ET_EXEC` or relocational-free static `ET_DYN` (PIE, loaded at the fixed 32 GiB base). No ELF relocations are processed and there is no dynamic linker (`PT_INTERP` is rejected). 64 KiB maximum, fixed 16 KiB stack.
 - VenomFS is flat, with 64 files and at most 4 extents per file, on a fixed 16 MiB area. The FAT32 volume after it is mounted read-only by `kernel/fat32.cpp` (8.3 names, no LFN).
 - PIC, PS/2 and VGA text mode only.

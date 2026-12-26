@@ -18,6 +18,8 @@
 
 extern "C" uint8_t demo_hello_start[];
 extern "C" uint8_t demo_hello_end[];
+extern "C" uint8_t demo_pie_hello_start[];
+extern "C" uint8_t demo_pie_hello_end[];
 
 namespace {
 
@@ -168,6 +170,13 @@ extern "C" void kernel_main()
         size_t demo_hello_size = static_cast<size_t>(demo_hello_end - demo_hello_start);
         if (fs_ok) {
             fs::write("hello.elf", demo_hello_start, demo_hello_size);
+        }
+
+        // A position-independent (ET_DYN) twin of the demo, so the shell can
+        // run a PIE end to end: the loader must map it at PIE_BASE.
+        size_t demo_pie_hello_size = static_cast<size_t>(demo_pie_hello_end - demo_pie_hello_start);
+        if (fs_ok) {
+            fs::write("hellopie.elf", demo_pie_hello_start, demo_pie_hello_size);
         }
 
         vga::print("ELF loader self-test: ");

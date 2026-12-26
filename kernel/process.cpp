@@ -57,14 +57,23 @@ struct IrqGuard {
 bool load_segments(const uint8_t* file_buffer, const elf::Elf64_Ehdr* header,
                     const elf::Elf64_Phdr* phdrs, uint16_t phnum, uint64_t pml4,
                     bool quiet) {
+    // PIE (ET_DYN) files are re-placed at elf::PIE_BASE: every virtual
+    // address gets this fixed delta. File offsets are untouched - only the
+    // virtual addresses change. elf::validate() already checked the
+    // post-relocation addresses (bounds, alignment, overlap, entry point),
+    // so no re-checking is needed here.
+    const uint64_t delta = elf::relocation_delta(header);
+
     for (uint16_t i = 0; i < phnum; ++i) {
         const elf::Elf64_Phdr& phdr = phdrs[i];
         if (phdr.p_type != elf::PT_LOAD) continue;
 
         uint64_t flags = segment_page_flags(phdr.p_flags);
 
-        uint64_t page_start = phdr.p_vaddr & ~static_cast<uint64_t>(0xFFF);
-        uint64_t page_end = (phdr.p_vaddr + phdr.p_memsz + 0xFFF) & ~static_cast<uint64_t>(0xFFF);
+        const uint64_t vaddr = phdr.p_vaddr + delta;
+
+        uint64_t page_start = vaddr & ~static_cast<uint64_t>(0xFFF);
+        uint64_t page_end = (vaddr + phdr.p_memsz + 0xFFF) & ~static_cast<uint64_t>(0xFFF);
         uint64_t page_count = (page_end - page_start) / 4096;
 
         for (uint64_t p = 0; p < page_count; ++p) {
@@ -79,13 +88,13 @@ bool load_segments(const uint8_t* file_buffer, const elf::Elf64_Ehdr* header,
 
             uint64_t frame_vaddr = page_start + p * 4096;
 
-            uint64_t seg_data_start = phdr.p_vaddr;
-            uint64_t seg_data_end = phdr.p_vaddr + phdr.p_filesz;
+            uint64_t seg_data_start = vaddr;
+            uint64_t seg_data_end = vaddr + phdr.p_filesz;
             uint64_t copy_start = frame_vaddr > seg_data_start ? frame_vaddr : seg_data_start;
             uint64_t copy_end = (frame_vaddr + 4096) < seg_data_end ? (frame_vaddr + 4096) : seg_data_end;
 
             if (copy_end > copy_start) {
-                uint64_t file_off = phdr.p_offset + (copy_start - phdr.p_vaddr);
+                uint64_t file_off = phdr.p_offset + (copy_start - vaddr);
                 uint64_t page_off = copy_start - frame_vaddr;
                 uint64_t len = copy_end - copy_start;
                 for (uint64_t b = 0; b < len; ++b) {
@@ -101,8 +110,6 @@ bool load_segments(const uint8_t* file_buffer, const elf::Elf64_Ehdr* header,
             }
         }
     }
-
-    (void)header;
 
     return true;
 }
@@ -294,8 +301,12 @@ bool start(const char* filename, int argc, const char* const* argv,
         return fail("Refusing to run: the process image would have writable+executable pages.\n");
     }
 
+    // The entry point moves with the image: PIE executables start at
+    // e_entry + delta, exactly where validate() confirmed it lands.
+    const uint64_t entry_point = header->e_entry + elf::relocation_delta(header);
+
     task::Task* child = task::create_process(&process_entry, filename, pml4,
-                                             header->e_entry, initial_sp);
+                                             entry_point, initial_sp);
     if (child == nullptr) {
         paging::destroy_address_space(pml4);
         return fail("Failed to create a task for this process (out of task slots or memory).\n");
@@ -426,13 +437,22 @@ bool self_test() {
     ++total;
     if (!elf::validate(buf, sizeof(elf::Elf64_Ehdr) - 1, &h, &p, &n, &err)) ++passed;
 
+    // PIE acceptance: re-typing the demo image as ET_DYN must validate. Its
+    // segments then land at PIE_BASE after the fixed load delta, still inside
+    // user space, so the loader would run it at the relocated addresses.
     for (size_t i = 0; i < total_size; ++i) buf[i] = demo_hello_start[i];
-    reinterpret_cast<elf::Elf64_Ehdr*>(buf)->e_type = 3;
+    reinterpret_cast<elf::Elf64_Ehdr*>(buf)->e_type = elf::ET_DYN;
     ++total;
-    if (!elf::validate(buf, total_size, &h, &p, &n, &err)) ++passed;
+    if (elf::validate(buf, total_size, &h, &p, &n, &err)) ++passed;
 
     for (size_t i = 0; i < total_size; ++i) buf[i] = demo_hello_start[i];
     reinterpret_cast<elf::Elf64_Ehdr*>(buf)->e_machine = 3;
+    ++total;
+    if (!elf::validate(buf, total_size, &h, &p, &n, &err)) ++passed;
+
+    // ET_REL is not an executable at all.
+    for (size_t i = 0; i < total_size; ++i) buf[i] = demo_hello_start[i];
+    reinterpret_cast<elf::Elf64_Ehdr*>(buf)->e_type = 4;   // ET_REL
     ++total;
     if (!elf::validate(buf, total_size, &h, &p, &n, &err)) ++passed;
 
@@ -505,6 +525,26 @@ bool self_test() {
 
         for (size_t i = 0; i < total_size; ++i) buf[i] = demo_hello_start[i];
         second_phdr->p_vaddr = first_phdr->p_vaddr;
+        ++total;
+        if (!elf::validate(buf, total_size, &h, &p, &n, &err)) ++passed;
+    }
+
+    // PIE (ET_DYN) rejections. A PIE is only as safe as its bounds after the
+    // fixed load delta, so re-check both the relocated entry point and a
+    // segment that would be pushed past the top of user space.
+    if (first_load != -1) {
+        for (size_t i = 0; i < total_size; ++i) buf[i] = demo_hello_start[i];
+        reinterpret_cast<elf::Elf64_Ehdr*>(buf)->e_type = elf::ET_DYN;
+        reinterpret_cast<elf::Elf64_Ehdr*>(buf)->e_entry = 0x50000000ull;   // outside the relocated text segment
+        ++total;
+        if (!elf::validate(buf, total_size, &h, &p, &n, &err)) ++passed;
+    }
+    if (first_load != -1) {
+        auto* pie_phdr = reinterpret_cast<elf::Elf64_Phdr*>(buf + phoff + static_cast<size_t>(first_load) * sizeof(elf::Elf64_Phdr));
+
+        for (size_t i = 0; i < total_size; ++i) buf[i] = demo_hello_start[i];
+        reinterpret_cast<elf::Elf64_Ehdr*>(buf)->e_type = elf::ET_DYN;
+        pie_phdr->p_vaddr = elf::USER_SPACE_MAX;   // relocates past the top of user space
         ++total;
         if (!elf::validate(buf, total_size, &h, &p, &n, &err)) ++passed;
     }

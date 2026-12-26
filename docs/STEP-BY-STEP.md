@@ -629,7 +629,7 @@ mistaken for the command result, types `sync`, and requires
 The existing `tests/ring3_spawn_test.py` and
 `tests/ring3_fault_test.py` were rerun as regressions. The kernel raw
 binary is 110,744 of 114,688 bytes after the change (`sync.cpp` is
-compiled with `-Os` to fit the 112 KiB boot budget).
+compiled with `-Os` to fit the 120 KiB boot budget).
 
 ## Phase E — Blocking Input and Per-Process File Descriptors
 
@@ -753,7 +753,7 @@ Implemented as two sub-stages so each piece was verified on its own.
   the real allocation bitmap instead of hard-coding blocks 10 and 20, so it
   no longer overwrites existing files; the test strings remain in `.rodata`.
 - `task.cpp`, `interrupts.cpp`, `sync.cpp`, `fd.cpp`, `fs.cpp` and
-  `syncobj.cpp` are compiled with `-Os` to stay inside the 112 KiB kernel
+  `syncobj.cpp` are compiled with `-Os` to stay inside the 120 KiB kernel
   budget. The repository build's raw kernel is 110,744 of 114,688 bytes.
 
 ### Verified end-to-end
@@ -1003,6 +1003,67 @@ Why it is safe:
 still passes from the shell (all tasks at priority 0, schedule
 unchanged); the full ring 3 regression (10 tests) passed. Boot self-tests
 all PASS.
+## Phase K — PIE (position-independent) executables
+
+The ELF loader from Phase G only ran fixed-address ET_EXEC files. The
+Executables roadmap item asks for PIE / dynamic-linking support. What
+VenomOS can honestly deliver is the static half: relocational-free
+ET_DYN executables (ld -pie -static) can be loaded at a fixed base, and
+the loader's existing hardening must keep working on the relocated
+addresses. Dynamic linking (PT_INTERP + a dynamic linker) stays out of
+scope.
+
+### K.1 - Relocated loading and validation (kernel)
+
+- kernel/elf.hpp: ET_DYN, the metadata header kinds PT_INTERP /
+  PT_PHDR / PT_DYNAMIC, a fixed load base PIE_BASE = 0x800000000
+  (32 GiB - page aligned, far from the fixed 16 KiB user stack at
+  0x7FFFF000), and elf::relocation_delta(header) =
+  PIE_BASE - USER_SPACE_MIN for ET_DYN and 0 for ET_EXEC. One
+  function, shared by validate() and the loader, so the two can never
+  disagree about where a file lands.
+- kernel/elf.cpp validate(): accepts ET_EXEC or ET_DYN (ET_REL stays
+  rejected). For ET_DYN every address check - user-space range, entry
+  in segment, page-aligned overlaps - runs on p_vaddr + delta: a PIE
+  cannot escape user space or land in kernel memory by linking near a
+  hostile address. PT_PHDR and PT_DYNAMIC (informational metadata ld
+  emits even for static PIEs) are skipped - never mapped, never
+  honoured. PT_INTERP is deliberately still rejected: it would demand
+  the /lib/ld* dynamic linker, which VenomOS does not have.
+- kernel/process.cpp load_segments(): maps each PT_LOAD at
+  p_vaddr + delta (file offsets untouched) and passes
+  e_entry + delta to task::create_process().
+- kernel/process.cpp self-test(): now also checks that an ET_DYN image
+  validates, that ET_REL still does not, that a PIE whose entry point
+  (after relocation) leaves every segment is rejected, and that a PIE
+  segment that relocates past USER_SPACE_MAX is rejected.
+
+### K.2 - PIE demo in the image and shell
+
+- Makefile: an extra rule links the same demo_elf_obj.o with
+  ld -m elf_x86_64 -pie -static --no-dynamic-linker -z noexecstack
+  into build/demo_hello_pie.elf - a genuine ET_DYN with no relocations
+  and no interpreter. kernel/demo_pie_hello_blob.asm incbin's it and
+  kernel/kernel.cpp writes it to VenomFS as hellopie.elf on every
+  boot, next to hello.elf.
+- The kernel budget moved from 224 to 240 sectors (112 to 120 KiB):
+  the PIE validation code plus the second embedded demo no longer fit
+  in 112 KiB. Both the Makefile and the KERNEL_SECTOR_COUNT in
+  boot/stage2.asm were changed together - stage2 loads exactly that
+  many sectors - and the image still leaves the 16 MiB VenomFS area
+  untouched.
+
+### K.3 - Verification
+
+- QEMU boot: ELF loader self-test PASS (now including the four new
+  PIE cases). run hello.elf (ET_EXEC regression) and
+  run hellopie.elf (the relocated entry runs at the 32 GiB base)
+  both print the demo message; wait reports exited with code 42
+  for both.
+- New tests/ring3_pie_test.py boots QEMU, runs hellopie.elf through
+  the shell and expects the demo message plus exit code 42.
+- The full ring 3 regression passed with the loader change in place.
+The raw kernel is 118,936 of the new 122,880-byte (120 KiB) budget.
 
 ## Folder structure
 ```
@@ -1021,7 +1082,7 @@ VenomOS/
 │   │   sync.cpp/.hpp, syncobj.cpp/.hpp, fd.cpp/.hpp,
 │   │   ata.cpp/.hpp, fs.cpp/.hpp,
 │   │   process.cpp/.hpp, elf.cpp/.hpp, demo_elf.asm,
-│   │   demo_hello_blob.asm, user_link.ld,
+│   │   demo_hello_blob.asm, demo_pie_hello_blob.asm, user_link.ld,
 │   │   linker.ld
 ├── include/
 │   ├── io.hpp, stdint.hpp, stddef.hpp

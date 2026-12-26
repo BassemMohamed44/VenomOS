@@ -41,14 +41,24 @@ bool validate(const uint8_t* file, size_t file_size,
         *out_error = "Not little-endian (ELFDATA2LSB required).";
         return false;
     }
-    if (header->e_type != ET_EXEC) {
-        *out_error = "Not a static executable (ET_EXEC required - no PIE/shared objects).";
+    if (header->e_type != ET_EXEC && header->e_type != ET_DYN) {
+        *out_error = "Not an executable (ET_EXEC or a relocatable ET_DYN/PIE file required).";
         return false;
     }
     if (header->e_machine != EM_X86_64) {
         *out_error = "Not an x86-64 executable.";
         return false;
     }
+
+    // Position-independent executables (ET_DYN without an interpreter) are
+    // linked near address 0. The loader re-places them at a fixed base by
+    // adding the same delta to every PT_LOAD segment and to the entry point.
+    // All address checks below are therefore done on the post-relocation
+    // addresses, so a malicious PIE cannot escape user space or land inside
+    // the kernel's identity-mapped region.
+    const bool is_pie = (header->e_type == ET_DYN);
+    uint64_t delta = 0;
+    if (is_pie) delta = PIE_BASE - USER_SPACE_MIN;
 
     if (header->e_phnum == 0) {
         *out_error = "ELF file has no program headers.";
@@ -85,6 +95,16 @@ bool validate(const uint8_t* file, size_t file_size,
         if (phdr.p_type == PT_NULL || phdr.p_type == PT_GNU_STACK) {
             continue;
         }
+        if (is_pie && (phdr.p_type == PT_PHDR || phdr.p_type == PT_DYNAMIC)) {
+            // Metadata program headers carried by position-independent
+            // executables. VenomOS runs them statically (no relocations to
+            // process, no dynamic linker), so these tables are informational
+            // only - never mapped, never honoured - and are skipped like
+            // PT_NULL / PT_GNU_STACK. PT_INTERP (present in a genuinely
+            // dynamically-linked PIE) is deliberately NOT accepted: it would
+            // demand the /lib/ld* dynamic linker, which VenomOS does not have.
+            continue;
+        }
         if (phdr.p_type != PT_LOAD) {
             *out_error = "Unsupported program header type (only PT_LOAD, PT_NULL, and PT_GNU_STACK are allowed).";
             return false;
@@ -117,13 +137,23 @@ bool validate(const uint8_t* file, size_t file_size,
             return false;
         }
 
-        if (add_overflows(phdr.p_vaddr, phdr.p_memsz)) {
-            *out_error = "A segment's virtual address+size overflows.";
+        // For PIE files this is the post-relocation segment address
+        // (original p_vaddr + the fixed load delta); for ET_EXEC it is the
+        // raw p_vaddr, so every check below runs on the addresses the loader
+        // will actually map.
+        if (add_overflows(phdr.p_vaddr, delta)) {
+            *out_error = "A segment's virtual address+size overflows after relocation.";
             return false;
         }
-        uint64_t seg_end = phdr.p_vaddr + phdr.p_memsz;
+        const uint64_t seg_start = phdr.p_vaddr + delta;
 
-        if (phdr.p_vaddr < USER_SPACE_MIN) {
+        if (add_overflows(seg_start, phdr.p_memsz)) {
+            *out_error = "A segment's virtual address+size overflows after relocation.";
+            return false;
+        }
+        const uint64_t seg_end = seg_start + phdr.p_memsz;
+
+        if (seg_start < USER_SPACE_MIN) {
             *out_error = "A segment targets kernel-shared address space.";
             return false;
         }
@@ -141,9 +171,13 @@ bool validate(const uint8_t* file, size_t file_size,
                 *out_error = "A segment's virtual address and file offset disagree modulo its alignment.";
                 return false;
             }
+            if ((seg_start % phdr.p_align) != (phdr.p_offset % phdr.p_align)) {
+                *out_error = "A segment's relocated address and file offset disagree modulo its alignment.";
+                return false;
+            }
         }
 
-        uint64_t page_start = phdr.p_vaddr & ~PAGE_MASK;
+        uint64_t page_start = seg_start & ~PAGE_MASK;
         uint64_t page_end = (seg_end + PAGE_MASK) & ~PAGE_MASK;
         if (page_end <= page_start) {
             *out_error = "A segment's page-aligned range is empty or overflowed.";
@@ -166,17 +200,23 @@ bool validate(const uint8_t* file, size_t file_size,
         return false;
     }
 
+    uint64_t entry = 0;
+    if (!add_overflows(header->e_entry, delta)) entry = header->e_entry + delta;
+
     bool entry_ok = false;
     for (uint16_t i = 0; i < header->e_phnum; ++i) {
         const Elf64_Phdr& phdr = phdrs[i];
         if (phdr.p_type != PT_LOAD) continue;
-        if (header->e_entry >= phdr.p_vaddr && header->e_entry < phdr.p_vaddr + phdr.p_memsz) {
+        if (add_overflows(phdr.p_vaddr, delta)) continue;
+        const uint64_t seg_start = phdr.p_vaddr + delta;
+        if (add_overflows(seg_start, phdr.p_memsz)) continue;
+        if (entry >= seg_start && entry < seg_start + phdr.p_memsz) {
             entry_ok = true;
             break;
         }
     }
     if (!entry_ok) {
-        *out_error = "Entry point does not fall within any loaded segment.";
+        *out_error = "Entry point does not fall within any loaded segment (after relocation).";
         return false;
     }
 

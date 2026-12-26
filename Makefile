@@ -22,7 +22,7 @@ CXXFLAGS := -ffreestanding -fno-exceptions -fno-rtti \
             -nostdlib -Wall -Wextra -std=c++17 -Wa,--noexecstack \
             -I$(INCLUDE_DIR) -I$(KERNEL_DIR)
 
-KERNEL_SECTOR_COUNT := 224
+KERNEL_SECTOR_COUNT := 240
 KERNEL_BUDGET_BYTES := $(shell echo $$(( $(KERNEL_SECTOR_COUNT) * 512 )))
 
 KERNEL_OBJS := \
@@ -42,6 +42,7 @@ KERNEL_OBJS := \
 	$(BUILD_DIR)/stack_overflow_program_blob.o \
 	$(BUILD_DIR)/process.o \
 	$(BUILD_DIR)/demo_hello_blob.o \
+	$(BUILD_DIR)/demo_pie_hello_blob.o \
 	$(BUILD_DIR)/task.o \
 	$(BUILD_DIR)/sync.o \
 	$(BUILD_DIR)/fd.o \
@@ -179,6 +180,15 @@ $(BUILD_DIR)/demo_hello.elf: $(BUILD_DIR)/demo_elf_obj.o $(KERNEL_DIR)/user_link
 
 $(BUILD_DIR)/demo_hello_blob.o: $(KERNEL_DIR)/demo_hello_blob.asm $(BUILD_DIR)/demo_hello.elf | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/demo_hello_blob.asm -o $(BUILD_DIR)/demo_hello_blob.o
+
+# Static PIE variant of the demo: same position-independent object, linked
+# with -pie -static (no relocations, no interpreter) so it is a genuine
+# ET_DYN executable the kernel's ELF loader must place at PIE_BASE.
+$(BUILD_DIR)/demo_hello_pie.elf: $(BUILD_DIR)/demo_elf_obj.o | $(BUILD_DIR)
+	$(LD) -m elf_x86_64 -pie -static --no-dynamic-linker -z noexecstack -o $(BUILD_DIR)/demo_hello_pie.elf $(BUILD_DIR)/demo_elf_obj.o
+
+$(BUILD_DIR)/demo_pie_hello_blob.o: $(KERNEL_DIR)/demo_pie_hello_blob.asm $(BUILD_DIR)/demo_hello_pie.elf | $(BUILD_DIR)
+	$(ASM) -f elf64 $(KERNEL_DIR)/demo_pie_hello_blob.asm -o $(BUILD_DIR)/demo_pie_hello_blob.o
 
 $(KERNEL_ELF): $(KERNEL_OBJS) $(KERNEL_DIR)/linker.ld
 	$(LD) -m elf_x86_64 -z noexecstack -T $(KERNEL_DIR)/linker.ld -nostdlib -o $(KERNEL_ELF) $(KERNEL_OBJS)

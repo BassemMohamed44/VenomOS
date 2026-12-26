@@ -524,7 +524,7 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
             break;
         }
         case SYS_PUT_PIXEL: {
-            // Rows 0..1 are reserved for the VGA text console while in text mode.
+            // Rows 0..63 are reserved for legacy VGA text/font memory in text mode.
             if (!fb::ready() || frame->rdi >= fb::width() ||
                 frame->rsi < fb::SAFE_FIRST_ROW || frame->rsi >= fb::height()) {
                 frame->rax = SYS_ERROR;
@@ -939,14 +939,14 @@ bool syscall_self_test() {
     f = {};
     f.rax = SYS_PUT_PIXEL; // out-of-bounds pixel is rejected
     f.rdi = 5000;
-    f.rsi = 10;
+    f.rsi = 100;
     handle_syscall(&f);
     ok = ok && f.rax == SYS_ERROR;
 
     f = {};
     f.rax = SYS_FILL_RECT; // zero-sized rectangle is rejected
     f.rdi = 10;
-    f.rsi = 10;
+    f.rsi = 100;
     handle_syscall(&f);
     ok = ok && f.rax == SYS_ERROR;
 
@@ -956,14 +956,14 @@ bool syscall_self_test() {
     f.rsi = 1;
     f.rdx = 1;
     f.r10 = 10;
-    f.r8 = 10;
+    f.r8 = 100;
     handle_syscall(&f);
     ok = ok && f.rax == SYS_ERROR;
 
     f = {};
     f.rax = SYS_DRAW_TEXT; // kernel-space string is rejected
     f.rdi = 8;
-    f.rsi = 10;
+    f.rsi = 100;
     f.rdx = reinterpret_cast<uint64_t>(kernel_path);
     handle_syscall(&f);
     ok = ok && f.rax == SYS_ERROR;

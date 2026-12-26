@@ -4,9 +4,9 @@
 Stage 2 probes the VBE BIOS for a 1024x768x32 linear-framebuffer mode
 without switching to it, recording the physical address at 0x8F00. The
 kernel reads that record, maps the frame into a kernel-only virtual window,
-fills rows 2..767 (rows 0..1 stay reserved for the VGA text buffer while the
-display is still in text mode) with a known background color (0x00102040)
-and self-tests pixel read-back.
+fills rows 64..767 (rows 0..63 stay reserved for legacy VGA text and font
+VRAM while the display is still in text mode) with a known background color
+(0x00102040) and self-tests pixel read-back.
 
 The test:
   1. boots the image (QEMU's default std VGA provides VBE modes),
@@ -14,9 +14,9 @@ The test:
   3. requires the "Framebuffer : PASS ... phys 0xXXXXXXXX" boot line and
      verifies the text screen has no background-color '@' corruption,
   4. dumps the framebuffer through QEMU's pmemsave and checks that the
-     pixel at (0,2) (start of framebuffer row 2) holds the background color,
-  5. checks that the 8x8 bitmap-font smoke text drawn at (8,8) left white
-     pixels in framebuffer rows 8..15.
+     pixel at (0,64) (start of framebuffer row 64) holds the background color,
+  5. checks that the 8x8 bitmap-font smoke text drawn at (8,64) left white
+     pixels in framebuffer rows 64..71.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
 
@@ -88,15 +88,15 @@ def run_case(work):
         if "@@@@" in shot:
             return False, "text console was overwritten by framebuffer fill:\n" + shot
         phys = int(m.group(1), 16)
-        # Rows 0..1 are reserved for the VGA text buffer; row 2 is at +0x2000.
-        data = dump_mem(qemu, tree, phys + 0x2000, 64)
+        # Rows 0..63 are reserved for legacy VGA text/font VRAM; row 64 is at +0x40000.
+        data = dump_mem(qemu, tree, phys + 64 * 0x1000, 64)
         if len(data) != 64:
             return False, "pmemsave failed for fb at " + hex(phys)
         if data[0:4] != BG_BYTES:
-            return False, "pixel(0,2) bytes " + data[0:4].hex() + " != " + BG_BYTES.hex()
-        # Smoke text drawn by fb::init at (8,8): white pixels in rows 8..15.
+            return False, "pixel(0,64) bytes " + data[0:4].hex() + " != " + BG_BYTES.hex()
+        # Smoke text drawn by fb::init at (8,64): white pixels in rows 64..71.
         rows = 8 * 0x1000
-        text = dump_mem(qemu, tree, phys + 8 * 0x1000, rows)
+        text = dump_mem(qemu, tree, phys + 64 * 0x1000, rows)
         if len(text) != rows:
             return False, "pmemsave failed for smoke text region"
         white = sum(1 for i in range(0, len(text), 4)

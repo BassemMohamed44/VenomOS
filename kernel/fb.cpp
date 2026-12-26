@@ -22,10 +22,10 @@ constexpr uint32_t  BOOTFB_MAGIC = 0x31424656u;        // 'VFB1'
 constexpr uintptr_t FB_VIRT      = 0xFFFF800000000000ull;
 constexpr uint32_t  BG_COLOR     = 0x00102040u;
 // Stage 2 probes VBE without switching the display, so the VGA text console
-// stays active and its 80x25 text buffer aliases the start of VRAM, colliding
-// with framebuffer rows 0 and 1 (see SAFE_FIRST_ROW in fb.hpp); rows from
-// SAFE_FIRST_ROW..height-1 are safe until the GUI stages switch modes via the
-// VBE DISPI ports.
+// stays active and legacy VGA owns the first 256 KiB of VRAM (text buffer and
+// font banks), colliding with framebuffer rows 0..63 (see SAFE_FIRST_ROW in
+// fb.hpp). Rows from SAFE_FIRST_ROW..height-1 are safe until the GUI stages
+// switch modes via the VBE DISPI ports.
 
 bool g_ready = false;
 uint8_t* g_base = nullptr;
@@ -45,7 +45,7 @@ uintptr_t phys_addr() {
 
 void put_pixel(uint32_t x, uint32_t y, uint32_t color) {
     if (!g_ready || x >= g_width || y >= g_height) return;
-    if (y < SAFE_FIRST_ROW) return;   // VGA text buffer overlaps the first two rows
+    if (y < SAFE_FIRST_ROW) return;   // legacy VGA text/font memory lives in rows 0..63
     *reinterpret_cast<uint32_t*>(g_base + static_cast<uintptr_t>(y) * g_pitch + x * 4) = color;
 }
 
@@ -136,8 +136,8 @@ bool init() {
         g_ready = false;
         return false;
     }
-    draw_text(8, 8, "VenomOS framebuffer 1024x768x32", 0x00FFFFFFu);
-    draw_text(8, 24, "8x8 bitmap font ready", 0x00FFFF00u);
+    draw_text(8, SAFE_FIRST_ROW, "VenomOS framebuffer 1024x768x32", 0x00FFFFFFu);
+    draw_text(8, SAFE_FIRST_ROW + 16, "8x8 bitmap font ready", 0x00FFFF00u);
     return true;
 }
 

@@ -13,9 +13,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BG = 0x00102040
 
 INJECTED = """
-    ; put_pixel(10, 12, 0x00112233) -> 0
+    ; put_pixel(10, 76, 0x00112233) -> 0
     mov rdi, 10
-    mov rsi, 12
+    mov rsi, 76
     mov rdx, 0x00112233
     mov rax, 28
     int 0x80
@@ -24,14 +24,14 @@ INJECTED = """
 
     ; put_pixel out of bounds (x = 2000) -> -1
     mov rdi, 2000
-    mov rsi, 10
+    mov rsi, 100
     mov rdx, 0x00112233
     mov rax, 28
     int 0x80
     cmp rax, -1
     jne .fb_bad
 
-    ; put_pixel in reserved text rows 0 and 1 -> -1
+    ; put_pixel in reserved legacy VGA rows 0 and 63 -> -1
     mov rdi, 10
     xor rsi, rsi
     mov rdx, 0x00112233
@@ -41,16 +41,16 @@ INJECTED = """
     jne .fb_bad
 
     mov rdi, 10
-    mov rsi, 1
+    mov rsi, 63
     mov rdx, 0x00112233
     mov rax, 28
     int 0x80
     cmp rax, -1
     jne .fb_bad
 
-    ; fill_rect(20, 40, 4, 3, 0x00FF00FF) -> 0
+    ; fill_rect(20, 104, 4, 3, 0x00FF00FF) -> 0
     mov rdi, 20
-    mov rsi, 40
+    mov rsi, 104
     mov rdx, 4
     mov r10, 3
     mov r8d, 0x00FF00FF
@@ -59,9 +59,9 @@ INJECTED = """
     test rax, rax
     jnz .fb_bad
 
-    ; fill_rect clamped at the right edge: (1020, 60, 10, 2, 0x00000011) -> 0
+    ; fill_rect clamped at the right edge: (1020, 124, 10, 2, 0x00000011) -> 0
     mov rdi, 1020
-    mov rsi, 60
+    mov rsi, 124
     mov rdx, 10
     mov r10, 2
     mov r8d, 0x00000011
@@ -72,7 +72,7 @@ INJECTED = """
 
     ; fill_rect with zero height (h = r10 = 0) -> -1
     mov rdi, 20
-    mov rsi, 40
+    mov rsi, 104
     mov rdx, 4
     xor r10, r10
     mov r8d, 0x00FF00FF
@@ -81,12 +81,12 @@ INJECTED = """
     cmp rax, -1
     jne .fb_bad
 
-    ; blit 2x2 pixels to (100, 50) -> 0
+    ; blit 2x2 pixels to (100, 114) -> 0
     lea rdi, [rel .fb_pixels]
     mov rsi, 2
     mov rdx, 2
     mov r10, 100
-    mov r8, 50
+    mov r8, 114
     mov rax, 30
     int 0x80
     test rax, rax
@@ -97,15 +97,15 @@ INJECTED = """
     mov rsi, 2
     mov rdx, 2
     mov r10, 100
-    mov r8, 50
+    mov r8, 114
     mov rax, 30
     int 0x80
     cmp rax, -1
     jne .fb_bad
 
-    ; draw_text(8, 80, "FBOK", 0x00ABCDEF) -> 0
+    ; draw_text(8, 144, "FBOK", 0x00ABCDEF) -> 0
     mov rdi, 8
-    mov rsi, 80
+    mov rsi, 144
     lea rdx, [rel .fb_text]
     mov r10d, 0x00ABCDEF
     mov rax, 31
@@ -115,7 +115,7 @@ INJECTED = """
 
     ; draw_text with NULL string pointer -> -1
     mov rdi, 8
-    mov rsi, 80
+    mov rsi, 144
     xor rdx, rdx
     mov r10d, 0x00ABCDEF
     mov rax, 31
@@ -248,23 +248,23 @@ def run_case(work):
             got = read_pixel(qemu, tree, phys, pitch, x, y)
             checks.append((f"pixel({x},{y})", got, expected))
 
-        pixel_is(10, 12, 0x00112233)
-        for y in range(40, 43):
+        pixel_is(10, 76, 0x00112233)
+        for y in range(104, 107):
             for x in range(20, 24):
                 pixel_is(x, y, 0x00FF00FF)
-        pixel_is(1023, 60, 0x00000011)
-        pixel_is(1023, 61, 0x00000011)
-        pixel_is(1019, 60, BG)      # not part of the clamped rectangle
-        pixel_is(100, 50, 0x00112233)
-        pixel_is(101, 50, 0x00445566)
-        pixel_is(100, 51, 0x00778899)
-        pixel_is(101, 51, 0x00AABBCC)
+        pixel_is(1023, 124, 0x00000011)
+        pixel_is(1023, 125, 0x00000011)
+        pixel_is(1019, 124, BG)      # not part of the clamped rectangle
+        pixel_is(100, 114, 0x00112233)
+        pixel_is(101, 114, 0x00445566)
+        pixel_is(100, 115, 0x00778899)
+        pixel_is(101, 115, 0x00AABBCC)
         for name, got, expected in checks:
             if got != expected:
                 return False, f"{name} = {got if got is None else hex(got)}, expected {hex(expected)}"
 
-        # draw_text "FBOK" at (8,80) in 0x00ABCDEF: count text-colored pixels.
-        rows = dump_mem(qemu, tree, phys + 80 * pitch, 8 * pitch)
+        # draw_text "FBOK" at (8,144) in 0x00ABCDEF: count text-colored pixels.
+        rows = dump_mem(qemu, tree, phys + 144 * pitch, 8 * pitch)
         if len(rows) != 8 * pitch:
             return False, "pmemsave failed for text region"
         text_px = 0

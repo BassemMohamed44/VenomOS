@@ -1160,18 +1160,19 @@ QEMU's `pmemsave 0xB8000`.
   pixel read-back. `paging::create_address_space()` now copies the
   kernel PML4 entries 256..511 so every process address space can reach
   the kernel window during syscalls.
-- **Text-console overlap:** in text mode the `0xB8000` aperture aliases
-  the first 8000 bytes of VRAM (QEMU stores each of the 80×25 text cells
-  in a 32-bit word, so the text buffer spans framebuffer rows 0–1), so
-  rows 0–1 are reserved (`SAFE_FIRST_ROW = 2`); the kernel fills rows
-  2..height-1 and rejects or skips writes at `y < 2` until the display is
-  switched.
+- **Text-console overlap:** in text mode legacy VGA uses the first
+  256 KiB of VRAM: the 80×25 text buffer at the start and the eight
+  32 KiB font-bank slots in planar plane 2 that QEMU reads to render
+  glyphs (overwriting them garbles every character on screen). At the
+  4096-byte pitch that is framebuffer rows 0–63, so those rows are
+  reserved (`SAFE_FIRST_ROW = 64`); the kernel fills rows 64..height-1
+  and rejects or skips writes at `y < 64` until the display is switched.
 - Boot line: `Framebuffer : PASS (1024x768x32, phys 0xFD000000)` (or a
   clear "not enabled" fallback if VBE is absent).
 - `tests/fb_boot_test.py`: boots QEMU, finds the physical address in the
   boot line, reads it with `pmemsave`, and checks the background color
-  at row 2, absence of text-buffer '@' corruption, and the rendered
-  smoke-text pixels.
+  at row 64, absence of text-buffer '@' corruption, and the rendered
+  smoke-text pixels in rows 64..71.
 
 ### M.2 - Bitmap font and `draw_text` (12.2)
 
@@ -1180,8 +1181,8 @@ QEMU's `pmemsave 0xB8000`.
   row with bit 7 as the leftmost pixel.
 - `fb::draw_text(x, y, string, color)` renders glyphs into the frame,
   advances 8 pixels per character, handles `\n`, and clips through
-  `put_pixel`. `fb::init()` draws a two-line smoke screen at `(8, 8)`
-  and `(8, 24)`, checked by `fb_boot_test.py`.
+  `put_pixel`. `fb::init()` draws a two-line smoke screen at `(8, 64)`
+  and `(8, 80)`, checked by `fb_boot_test.py`.
 
 ### M.3 - Ring 3 drawing syscalls (12.3)
 
@@ -1205,12 +1206,14 @@ QEMU's `pmemsave 0xB8000`.
   then reads the boot record at `0x8F00` and verifies the actual pixels
   in the linear frame with `pmemsave` (single pixel, filled rectangle,
   clamped rectangle at the right edge, 2×2 blit, text pixels, and the
-  reserved-text-rows (0–1) / bad-pointer rejections).
+  reserved-text-rows (0–63) / bad-pointer rejections).
 - `fb_boot_test.py` and `ring3_fb_test.py` pass, as does the full
-  13-test regression (the 12 `ring3_*` QEMU tests plus `fb_boot_test.py`)
-  in two consecutive batch runs. Sizes stay within budget: stage 1 is
-  512 bytes, stage 2 is 3072 bytes, and `kernel_raw.bin` is 118,936 bytes
-  (limit 122,880).
+  14-test QEMU suite (the 13 `ring3_*` tests plus `fb_boot_test.py`);
+  `ring3_spawn_test.py` needed one standalone re-run after the batch's
+  `sendkey` typed an extra character (`hello.elff`). A QEMU `screendump`
+  after the 256 KiB reservation shows readable text-mode glyphs. Sizes
+  stay within budget: stage 1 is 512 bytes, stage 2 is 3072 bytes, and
+  `kernel_raw.bin` is 118,936 bytes (limit 122,880).
 
 ## Folder structure
 ```

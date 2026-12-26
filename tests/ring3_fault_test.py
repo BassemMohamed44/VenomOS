@@ -1,16 +1,7 @@
-#!/usr/bin/env python3
-"""Boot VenomOS in QEMU and check that a faulting ring 3 program only kills itself.
-
-Each case injects a few instructions at the top of kernel/demo_elf.asm in a
-temporary copy of the tree, builds it, runs hello.elf, then asks the shell to
-`wait` for the child. Any extra arguments are passed to make, e.g.
-    python3 tests/ring3_fault_test.py CXX=x86_64-elf-g++
-"""
 import os, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# name, injected instructions, expected exit code
 CASES = [
     ("divide-error",   "xor edx, edx\n xor ecx, ecx\n div ecx", -1),
     ("debug-tf",       "pushfq\n or qword [rsp], 0x100\n popfq\n nop", -1),
@@ -18,7 +9,7 @@ CASES = [
     ("sse-disabled",   "movaps xmm0, xmm0", -1),
     ("privileged",     "cli", -1),
     ("page-fault",     "mov rax, [abs 0]", -1),
-    ("df-set-syscall", "std", 42),   # regression only: must still run to the end
+    ("df-set-syscall", "std", 42),   
 ]
 
 def screen(qemu, work):

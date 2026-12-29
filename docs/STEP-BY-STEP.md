@@ -34,7 +34,10 @@ syscalls `put_pixel`/`fill_rect`/`blit`/`draw_text`), Phase N
 (Stage 13 PS/2 mouse: i8042 port 2 on IRQ 12, timer-ISR cursor
 repaint, ring 3 `mouse_get`/`mouse_cursor` syscalls), Phase O
 (Stage 14.1 graphics mode: VBE DISPI display switch via `gfx`, rows
-0–63 unlocked, safe VGA text fallback),
+0–63 unlocked, safe VGA text fallback), Phase P (Stage 14.2 framebuffer
+improvements: 3 MiB off-screen back buffer, `present`/`present_rect`
+partial flushes, `draw_line`/`draw_rect` primitives, direct-write
+fallback),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1359,6 +1362,50 @@ ring 3 through two syscalls.
   mode the VGA text console is hidden and shell output is paused until
   the framebuffer/window stages render a console/GUI into the frame.
 
+## Phase P — Framebuffer improvements (Stage 14.2)
+
+- `fb::init()` allocates a 3 MiB off-screen back buffer (`pitch * height`)
+  frame-by-frame from the PMM and maps it page-by-page at
+  `0xFFFF800000400000` with `PAGE_PRESENT | PAGE_WRITABLE | PAGE_NX`
+  (kernel-only, shared through the same high-half page tables as the
+  hardware frame). Every drawing call (`put_pixel`, `fill_rect`,
+  `draw_line`, `draw_rect`, `draw_text`) renders into the back buffer.
+  `fb::present()` / `fb::present_rect()` copy pixels from the back
+  buffer into the hardware linear frame, clamped to
+  `safe_first_row..height` so rows 0–63 are never touched while the
+  VGA text console is active. If the allocation or mapping fails the
+  kernel falls back safely to direct hardware writes and `present*` are
+  no-ops (`fb::double_buffered()` reports the active mode).
+- New drawing primitives: `fb::draw_line` (integer Bresenham with
+  clipping through `put_pixel`) and `fb::draw_rect` (clamped four-edge
+  outline). Ring 3 drawing syscalls now check `fb::safe_first_row()`
+  (so rows 0–63 are allowed in graphics mode, still rejected in text
+  mode) and flush only their own dirty rectangle via `present_rect`.
+- The mouse cursor is painted/restored in the back buffer and flushes
+  only its old and new 6×6 rectangles; the background-restore order was
+  fixed (save background before painting the glyph) and the cursor
+  erase uses the saved old position.
+- `fb::init()` keeps `g_ready` false until the back buffer is allocated
+  and the background fill is complete, so the timer ISR cannot paint
+  (and consume its dirty flag) the mouse cursor before the frame is
+  initialized.
+- `fb::self_test()` (boot) verifies that a pixel written through
+  `put_pixel` stays in the back buffer (hardware unchanged) until
+  `present_rect` flushes it; `fb::double_buffer_self_test()` performs
+  the same staging/restore check on demand from the new **`fbtest`**
+  shell command, which also draws a red line, green diagonal line, blue
+  rectangle outline and yellow filled rectangle into the back buffer
+  and flushes only the 240×100 demo region.
+- `tests/fb_doublebuffer_test.py` boots the image, verifies the demo
+  region is background, types `fbtest`, requires the self-test PASS
+  line, dumps the hardware framebuffer region with `pmemsave` and
+  compares every pixel against the expected Bresenham line/rectangle
+  drawing, and checks that pixels outside the partial `present_rect`
+  stayed untouched.
+- Kernel size: `kernel_raw.bin` is 118,968 bytes (limit 122,880; +4,096
+  bytes over Stage 14.1). Existing `fb_graphics_test.py` still passes
+  for both the DISPI switch and the `-vga cirrus` fallback.
+
 ## Folder structure
 ```
 VenomOS/
@@ -1423,7 +1470,8 @@ shell task itself to sleep for real, ~18 ticks/second), **`sync`**
 (runs the kernel synchronization self-test), **`gfx`** (switches the
 display from VGA text to VBE 1024×768×32 graphics via the VBE DISPI
 ports and draws a welcome screen; safe fallback to VGA text if DISPI
-is unavailable).
+is unavailable), **`fbtest`** (runs the back-buffer staging self-test
+and draws a line/rectangle demo through `present_rect`).
 
 ## Honesty notes (kept here on purpose)
 - `kernel_main()` waits using the real hardware timer while the

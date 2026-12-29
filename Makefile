@@ -97,7 +97,7 @@ $(BUILD_DIR)/kernel.o: $(KERNEL_DIR)/kernel.cpp $(KERNEL_DIR)/kernel.hpp $(KERNE
 $(BUILD_DIR)/vga.o: $(KERNEL_DIR)/vga.cpp $(KERNEL_DIR)/vga.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/vga.cpp -o $(BUILD_DIR)/vga.o
 
-$(BUILD_DIR)/fb.o: $(KERNEL_DIR)/fb.cpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fb_font.hpp $(KERNEL_DIR)/paging.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/fb.o: $(KERNEL_DIR)/fb.cpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fb_font.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/pmm.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/fb.cpp -o $(BUILD_DIR)/fb.o
 
 $(BUILD_DIR)/fb_font.o: $(KERNEL_DIR)/fb_font.cpp $(KERNEL_DIR)/fb_font.hpp | $(BUILD_DIR)

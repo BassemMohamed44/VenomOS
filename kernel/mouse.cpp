@@ -77,15 +77,23 @@ void paint_glyph(uint32_t x, uint32_t y) {
 
 // Timer context only. Moves the repaint from the old position to the new
 // one: restore remembered pixels, remember the current ones, paint the
-// glyph (if visible) at the new position.
+// glyph (if visible) at the new position. Each changed 6x6 area is flushed
+// to the display from the back buffer.
 void redraw_cursor() {
     if (!fb::ready()) return;
-    if (have_old) put_block(old_x, old_y);
-    if (g_visible) paint_glyph(g_x, g_y);
-    copy_block(g_x, g_y, old_px);
-    old_x = g_x;
-    old_y = g_y;
-    have_old = true;
+    if (have_old) {
+        put_block(old_x, old_y);
+        fb::present_rect(old_x, old_y, CURSOR_W, CURSOR_H);
+        have_old = false;
+    }
+    if (g_visible) {
+        copy_block(g_x, g_y, old_px);
+        old_x = g_x;
+        old_y = g_y;
+        paint_glyph(g_x, g_y);
+        fb::present_rect(g_x, g_y, CURSOR_W, CURSOR_H);
+        have_old = true;
+    }
 }
 
 }  // namespace
@@ -109,9 +117,11 @@ void set_cursor(bool visible) {
         old_x = g_x;
         old_y = g_y;
         paint_glyph(g_x, g_y);
+        fb::present_rect(g_x, g_y, CURSOR_W, CURSOR_H);
         have_old = true;
-    } else if (have_old) {
-        put_block(g_x, g_y);
+    } else if (!visible && have_old) {
+        put_block(old_x, old_y);
+        fb::present_rect(old_x, old_y, CURSOR_W, CURSOR_H);
         have_old = false;
     }
 }

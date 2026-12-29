@@ -1,6 +1,7 @@
 #include "fb.hpp"
 #include "fb_font.hpp"
 #include "paging.hpp"
+#include "pmm.hpp"
 #include "../include/io.hpp"
 
 namespace fb {
@@ -21,6 +22,10 @@ struct [[gnu::packed]] BootFbInfo {
 constexpr uintptr_t BOOTFB_ADDR  = 0x8F00;
 constexpr uint32_t  BOOTFB_MAGIC = 0x31424656u;        // 'VFB1'
 constexpr uintptr_t FB_VIRT      = 0xFFFF800000000000ull;
+// Kernel-only virtual window for the off-screen back buffer (separate PD
+// entry from the hardware frame at FB_VIRT, shared by every address space).
+constexpr uintptr_t BACK_VIRT    = 0xFFFF800000400000ull;
+constexpr uint32_t  MAX_BACK_PAGES = 1024;
 constexpr uint32_t  BG_COLOR     = 0x00102040u;
 constexpr uint32_t  GFX_BAR_COLOR = 0x00003A6Eu;
 // Stage 2 probes VBE without switching the display, so the VGA text console
@@ -55,14 +60,53 @@ uint16_t dispi_read(uint16_t index) {
 bool g_ready = false;
 bool g_graphics = false;
 uint32_t g_safe_first_row = SAFE_FIRST_ROW;
-uint8_t* g_base = nullptr;
+uint8_t* g_base = nullptr;   // hardware linear frame
+uint8_t* g_back = nullptr;   // off-screen back buffer (nullptr = direct mode)
+uintptr_t g_back_phys[MAX_BACK_PAGES];
 uint32_t g_width = 0;
 uint32_t g_height = 0;
 uint32_t g_pitch = 0;
 
+inline uint8_t* target() { return g_back ? g_back : g_base; }
+
+inline uint32_t raw_at(const uint8_t* buf, uint32_t x, uint32_t y) {
+    return *reinterpret_cast<const uint32_t*>(buf + static_cast<uintptr_t>(y) * g_pitch + x * 4);
+}
+
+bool alloc_back_buffer() {
+    const uint32_t bytes = g_pitch * g_height;
+    const uint32_t pages = (bytes + 4095) / 4096;
+    if (pages == 0 || pages > MAX_BACK_PAGES) return false;
+
+    uint32_t got = 0;
+    for (; got < pages; ++got) {
+        uintptr_t frame = pmm::alloc_frame();
+        if (frame == 0) break;
+        g_back_phys[got] = frame;
+    }
+    if (got != pages) {
+        for (uint32_t i = 0; i < got; ++i) pmm::free_frame(g_back_phys[i]);
+        return false;
+    }
+
+    const uint64_t flags = paging::PAGE_PRESENT | paging::PAGE_WRITABLE | paging::PAGE_NX;
+    for (uint32_t i = 0; i < pages; ++i) {
+        if (!paging::map_page(BACK_VIRT + static_cast<uintptr_t>(i) * 4096,
+                              g_back_phys[i], flags)) {
+            for (uint32_t j = 0; j < i; ++j)
+                paging::unmap_page(BACK_VIRT + static_cast<uintptr_t>(j) * 4096);
+            for (uint32_t j = 0; j < pages; ++j) pmm::free_frame(g_back_phys[j]);
+            return false;
+        }
+    }
+    g_back = reinterpret_cast<uint8_t*>(BACK_VIRT);
+    return true;
+}
+
 }  // namespace
 
 bool ready() { return g_ready; }
+bool double_buffered() { return g_back != nullptr; }
 bool graphics_mode() { return g_graphics; }
 uint32_t safe_first_row() { return g_safe_first_row; }
 uint32_t width() { return g_width; }
@@ -110,30 +154,70 @@ bool enter_graphics_mode() {
     fill_rect(0, 0, g_width, 24, GFX_BAR_COLOR);
     draw_text(8, 8, "VenomOS graphics 1024x768x32", 0x00FFFFFFu);
     draw_text(8, 40, "VBE DISPI mode switch OK", 0x00FFFF00u);
+    present();
     return true;
 }
 
 void put_pixel(uint32_t x, uint32_t y, uint32_t color) {
     if (!g_ready || x >= g_width || y >= g_height) return;
     if (y < g_safe_first_row) return;   // legacy VGA text/font memory lives in rows 0..63
-    *reinterpret_cast<uint32_t*>(g_base + static_cast<uintptr_t>(y) * g_pitch + x * 4) = color;
+    *reinterpret_cast<uint32_t*>(target() + static_cast<uintptr_t>(y) * g_pitch + x * 4) = color;
 }
 
 uint32_t read_pixel(uint32_t x, uint32_t y) {
     if (!g_ready || x >= g_width || y >= g_height) return 0;
-    return *reinterpret_cast<uint32_t*>(g_base + static_cast<uintptr_t>(y) * g_pitch + x * 4);
+    return raw_at(target(), x, y);
+}
+
+void fill_rect_raw(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
+    if (x >= g_width || y >= g_height) return;
+    if (w > g_width - x) w = g_width - x;
+    if (h > g_height - y) h = g_height - y;
+    uint8_t* dst = target();
+    for (uint32_t row = 0; row < h; ++row) {
+        uint32_t* line = reinterpret_cast<uint32_t*>(
+            dst + static_cast<uintptr_t>(y + row) * g_pitch + x * 4);
+        for (uint32_t col = 0; col < w; ++col) line[col] = color;
+    }
 }
 
 void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
     if (!g_ready) return;
-    if (x >= g_width || y >= g_height) return;
-    if (w > g_width - x) w = g_width - x;
-    if (h > g_height - y) h = g_height - y;
-    for (uint32_t row = 0; row < h; ++row) {
-        uint32_t* line = reinterpret_cast<uint32_t*>(
-            g_base + static_cast<uintptr_t>(y + row) * g_pitch + x * 4);
-        for (uint32_t col = 0; col < w; ++col) line[col] = color;
+    fill_rect_raw(x, y, w, h, color);
+}
+
+void draw_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color) {
+    if (!g_ready) return;
+    int32_t dx = x1 - x0;
+    if (dx < 0) dx = -dx;
+    int32_t dy = y1 - y0;
+    if (dy < 0) dy = -dy;
+    const int32_t sx = x0 < x1 ? 1 : -1;
+    const int32_t sy = y0 < y1 ? 1 : -1;
+    int32_t err = dx - dy;
+    dy = -dy;
+    for (;;) {
+        if (x0 >= 0 && y0 >= 0)
+            put_pixel(static_cast<uint32_t>(x0), static_cast<uint32_t>(y0), color);
+        if (x0 == x1 && y0 == y1) break;
+        const int32_t e2 = err * 2;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
     }
+}
+
+void draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
+    if (!g_ready || w == 0 || h == 0 || x >= g_width || y >= g_height) return;
+    const uint32_t x2 = (w - 1 > g_width - 1 - x) ? g_width - 1 : x + w - 1;
+    const uint32_t y2 = (h - 1 > g_height - 1 - y) ? g_height - 1 : y + h - 1;
+    draw_line(static_cast<int32_t>(x), static_cast<int32_t>(y),
+              static_cast<int32_t>(x2), static_cast<int32_t>(y), color);
+    draw_line(static_cast<int32_t>(x), static_cast<int32_t>(y2),
+              static_cast<int32_t>(x2), static_cast<int32_t>(y2), color);
+    draw_line(static_cast<int32_t>(x), static_cast<int32_t>(y),
+              static_cast<int32_t>(x), static_cast<int32_t>(y2), color);
+    draw_line(static_cast<int32_t>(x2), static_cast<int32_t>(y),
+              static_cast<int32_t>(x2), static_cast<int32_t>(y2), color);
 }
 
 void draw_text(uint32_t x, uint32_t y, const char* text, uint32_t color) {
@@ -159,6 +243,31 @@ void draw_text(uint32_t x, uint32_t y, const char* text, uint32_t color) {
     }
 }
 
+void present_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!g_ready || !g_back) return;
+    if (w == 0 || h == 0 || x >= g_width || y >= g_height) return;
+    if (y < g_safe_first_row) {
+        const uint32_t skip = g_safe_first_row - y;
+        if (skip >= h) return;
+        y += skip;
+        h -= skip;
+    }
+    if (w > g_width - x) w = g_width - x;
+    if (h > g_height - y) h = g_height - y;
+    for (uint32_t row = 0; row < h; ++row) {
+        uint32_t* dst = reinterpret_cast<uint32_t*>(
+            g_base + static_cast<uintptr_t>(y + row) * g_pitch + x * 4);
+        const uint32_t* src = reinterpret_cast<const uint32_t*>(
+            g_back + static_cast<uintptr_t>(y + row) * g_pitch + x * 4);
+        for (uint32_t col = 0; col < w; ++col) dst[col] = src[col];
+    }
+}
+
+void present() {
+    if (!g_ready || !g_back || g_safe_first_row >= g_height) return;
+    present_rect(0, g_safe_first_row, g_width, g_height - g_safe_first_row);
+}
+
 bool self_test() {
     if (!g_ready) return false;
     const uint32_t c1 = 0x00A1B2C3u;
@@ -166,15 +275,47 @@ bool self_test() {
     const uint32_t first_row = SAFE_FIRST_ROW;
     const uint32_t last_row = g_height - 1;
     if (last_row <= first_row) return false;
+    const uint32_t hw_before = raw_at(g_base, 10, first_row + 1);
     put_pixel(10, first_row + 1, c1);
     put_pixel(g_width - 1, last_row, c2);
     bool ok = read_pixel(10, first_row + 1) == c1 &&
               read_pixel(g_width - 1, last_row) == c2 &&
               read_pixel(g_width, 0) == 0 &&
               read_pixel(0, g_height) == 0;
+    if (g_back) {
+        // Off-screen drawing must not leak to the display before present().
+        ok = ok && raw_at(g_base, 10, first_row + 1) == hw_before;
+        present_rect(10, first_row + 1, 1, 1);
+        present_rect(g_width - 1, last_row, 1, 1);
+        ok = ok && raw_at(g_base, 10, first_row + 1) == c1 &&
+                   raw_at(g_base, g_width - 1, last_row) == c2;
+    }
     put_pixel(10, first_row + 1, BG_COLOR);
     put_pixel(g_width - 1, last_row, BG_COLOR);
+    if (g_back) {
+        present_rect(10, first_row + 1, 1, 1);
+        present_rect(g_width - 1, last_row, 1, 1);
+    }
     return ok;
+}
+
+bool double_buffer_self_test() {
+    if (!g_ready || !g_back) return false;
+    const uint32_t x = 40;
+    const uint32_t y = 700;
+    if (x >= g_width || y >= g_height || y < g_safe_first_row) return false;
+    const uint32_t saved_back = raw_at(g_back, x, y);
+    const uint32_t saved_hw = raw_at(g_base, x, y);
+    const uint32_t c = (saved_hw ^ 0x00A5B6C7u) & 0x00FFFFFFu;
+    if (c == saved_hw) return false;
+    put_pixel(x, y, c);
+    const bool staged = raw_at(g_back, x, y) == c && raw_at(g_base, x, y) == saved_hw;
+    present_rect(x, y, 1, 1);
+    const bool shown = raw_at(g_base, x, y) == c;
+    put_pixel(x, y, saved_back);
+    present_rect(x, y, 1, 1);
+    const bool restored = raw_at(g_base, x, y) == saved_back && raw_at(g_back, x, y) == saved_back;
+    return staged && shown && restored;
 }
 
 bool init() {
@@ -183,7 +324,13 @@ bool init() {
     if (info->bpp != 32 || info->width == 0 || info->height == 0) return false;
     if (info->pitch < static_cast<uint32_t>(info->width) * 4) return false;
 
-    const uint32_t size = static_cast<uint32_t>(info->pitch) * info->height;
+    g_width = info->width;
+    g_height = info->height;
+    g_pitch = info->pitch;
+    g_safe_first_row = SAFE_FIRST_ROW;
+    g_graphics = false;
+
+    const uint32_t size = g_pitch * g_height;
     const uint32_t pages = (size + 4095) / 4096;
     const uint64_t flags = paging::PAGE_PRESENT | paging::PAGE_WRITABLE | paging::PAGE_NX;
     for (uint32_t i = 0; i < pages; ++i) {
@@ -192,22 +339,25 @@ bool init() {
             return false;
         }
     }
-
     g_base = reinterpret_cast<uint8_t*>(FB_VIRT);
-    g_width = info->width;
-    g_height = info->height;
-    g_pitch = info->pitch;
+
+    // Off-screen buffer is an optimisation: on allocation failure stay in
+    // direct-to-hardware mode with present() becoming a no-op. Keep g_ready
+    // false until the frame is cleared so the timer ISR cannot paint (and
+    // consume) the mouse cursor before the background fill.
+    if (!alloc_back_buffer()) g_back = nullptr;
+    if (g_height > SAFE_FIRST_ROW) {
+        fill_rect_raw(0, SAFE_FIRST_ROW, g_width, g_height - SAFE_FIRST_ROW, BG_COLOR);
+    }
     g_ready = true;
 
-    if (g_height > SAFE_FIRST_ROW) {
-        fill_rect(0, SAFE_FIRST_ROW, g_width, g_height - SAFE_FIRST_ROW, BG_COLOR);
-    }
     if (!self_test()) {
         g_ready = false;
         return false;
     }
     draw_text(8, SAFE_FIRST_ROW, "VenomOS framebuffer 1024x768x32", 0x00FFFFFFu);
     draw_text(8, SAFE_FIRST_ROW + 16, "8x8 bitmap font ready", 0x00FFFF00u);
+    present();
     return true;
 }
 

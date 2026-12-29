@@ -19,6 +19,11 @@ constexpr uint32_t SAFE_FIRST_ROW = 64;
 bool init();
 bool ready();
 
+// True when the full-frame back buffer is active; drawing then lands in the
+// back buffer and only reaches the display through present()/present_rect().
+// If its allocation failed, drawing falls back to direct hardware writes.
+bool double_buffered();
+
 // True while the display has been switched to VBE linear graphics mode.
 bool graphics_mode();
 // First row that may be drawn: 0 in graphics mode, SAFE_FIRST_ROW otherwise.
@@ -36,8 +41,17 @@ uintptr_t phys_addr();
 void put_pixel(uint32_t x, uint32_t y, uint32_t color);
 uint32_t read_pixel(uint32_t x, uint32_t y);
 void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
+void draw_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color);
+void draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
 void draw_text(uint32_t x, uint32_t y, const char* text, uint32_t color);
 
+// Copy the composited frame (or a clamped rectangle of it) to the display.
+// Never touches rows below safe_first_row (legacy VGA text/font memory).
+void present();
+void present_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+
 bool self_test();
+// Verifies that a drawing operation stays in the back buffer until present().
+bool double_buffer_self_test();
 
 }

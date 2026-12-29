@@ -36,19 +36,20 @@ The status below reflects the code in the repository. Architecture details are i
 - **Framebuffer (Stage 12)**: Stage 2 probes VBE for a 1024×768×32 linear-framebuffer mode without switching the display (the VGA text console stays active), the kernel maps the 3 MiB frame at a kernel-only high-half window (`fb::init()`, boot self-test), fills it with a known background color and draws a smoke screen with an 8×8 bitmap font (`kernel/fb_font.cpp`); ring 3 drawing syscalls `put_pixel`, `fill_rect`, `blit`, `draw_text` (28–31) validate user pointers with `usercopy` and clamp to the screen while leaving the legacy VGA text/font rows 0–63 (first 256 KiB of VRAM) reserved; tests `tests/fb_boot_test.py` and `tests/ring3_fb_test.py`
 - **Mouse (Stage 13)**: PS/2 mouse on IRQ 12 (`kernel/mouse.cpp`): stream-mode deltas from the i8042 port 2, absolute cursor position clamped to the safe framebuffer area, and a small white triangle cursor painted by the timer ISR (remembered-background restore so it can move without artifacts); ring 3 syscalls `mouse_get`/`mouse_cursor` (32–33) with user pointer validation; test `tests/ring3_mouse_test.py`
 - **Graphics mode (Stage 14.1)**: `gfx` shell command switches the display from VGA text to VBE 1024×768×32 graphics via the Bochs/QEMU VBE DISPI ports (`0x1CE`/`0x1CF`), lifting the rows 0–63 VGA text/font reservation (`fb::safe_first_row()`) and drawing a full-screen welcome screen; if DISPI is unavailable the display stays in VGA text mode with a fallback message. `tests/fb_graphics_test.py` verifies the switch (`screendump` changes from 720×400 to 1024×768 plus pixel checks) and the fallback path (`-vga cirrus`)
+- **Framebuffer improvements (Stage 14.2)**: 3 MiB off-screen back buffer allocated from PMM frames and mapped into a kernel-only high-half window; drawing renders off-screen and reaches the display only via `fb::present()`/`present_rect()` (partial rect flushes for drawing syscalls and the 6×6 mouse cursor), with automatic direct-hardware fallback on allocation failure; new Bresenham `draw_line` and outline `draw_rect` primitives; `fbtest` shell command runs the staging self-test and draws a line/rect demo; `tests/fb_doublebuffer_test.py` validates the staging invariant and exact pixels via `pmemsave`
 - Interactive shell, including `ps`, `wait`, `sleep`, `run`, `meminfo`, `memtest`
 - Snake game (bonus)
 - Boot-time self-tests (paging, usercopy, task lifecycle, synchronization primitives, ring 3, ELF loader, filesystem)
 
 ## In Progress
 
-- **Stage 14 — Window server**: 14.1 Graphics Mode complete; 14.2 Framebuffer improvements, 14.3 Mouse events, 14.4 Window management and 14.5 Window compositor pending.
+- **Stage 14 — Window server**: 14.1 Graphics Mode and 14.2 Framebuffer improvements complete; 14.3 Mouse events, 14.4 Window management and 14.5 Window compositor pending.
 
 ## Planned
 
 **Graphics and input (strict order, stages 14–16)**
 
-- **Stage 14 — Window server (remaining sub-stages)**: framebuffer drawing/double buffering, mouse events, window create/move/close/active-window management, and a compositor (focus and Z-order) driving the VBE graphics framebuffer.
+- **Stage 14 — Window server (remaining sub-stages)**: mouse events, window create/move/close/active-window management, and a compositor (focus and Z-order) driving the VBE graphics framebuffer.
 - **Stage 15 — GUI toolkit**: widget layer (button, label, event loop) over stages 13–14.
 - **Stage 16 — First GUI app**: a small in-GUI program proving the whole stack end to end.
 

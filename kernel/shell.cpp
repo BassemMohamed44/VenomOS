@@ -143,7 +143,27 @@ void execute() {
     if (token_is(command, token_len, "help")) {
         vga::print("Commands: help, clear, version, whoami, snake, meminfo, memtest,\n");
         vga::print("          usermode, stackoverflow, tasks, ls, cat, write, rm, run, ps, wait, sleep,\n");
-        vga::print("          sync, stress [full], fat ls [path], fat cat <path>, gfx\n");
+        vga::print("          sync, stress [full], fat ls [path], fat cat <path>, gfx, fbtest\n");
+    } else if (token_is(command, token_len, "fbtest")) {
+        vga::print("Framebuffer double-buffer self-test: ");
+        if (fb::double_buffer_self_test()) {
+            vga::set_color(vga::Color::LightGreen, vga::Color::Black);
+            vga::print("PASS\n");
+        } else {
+            vga::set_color(vga::Color::LightRed, vga::Color::Black);
+            vga::print("FAIL\n");
+        }
+        vga::set_color(vga::Color::White, vga::Color::Black);
+        if (fb::ready()) {
+            // Draw a small demo into the back buffer, then flush just that
+            // rectangle to the display (rows 600..699 are safe in text mode).
+            fb::fill_rect(100, 600, 240, 100, 0x00000000u);
+            fb::draw_line(110, 610, 210, 610, 0x00FF0000u);
+            fb::draw_line(110, 620, 210, 670, 0x0000FF00u);
+            fb::draw_rect(250, 610, 60, 50, 0x000000FFu);
+            fb::fill_rect(270, 625, 20, 20, 0x00FFFF00u);
+            fb::present_rect(100, 600, 240, 100);
+        }
     } else if (token_is(command, token_len, "gfx")) {
         if (fb::graphics_mode()) {
             vga::print("Graphics mode is already active.\n");

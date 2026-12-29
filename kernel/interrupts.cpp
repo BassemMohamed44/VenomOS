@@ -530,15 +530,18 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
             break;
         }
         case SYS_PUT_PIXEL: {
-            // Rows 0..63 are reserved for legacy VGA text/font memory in text mode.
+            // Rows below safe_first_row are reserved for legacy VGA text/font
+            // memory while the text console is active.
             if (!fb::ready() || frame->rdi >= fb::width() ||
-                frame->rsi < fb::SAFE_FIRST_ROW || frame->rsi >= fb::height()) {
+                frame->rsi < fb::safe_first_row() || frame->rsi >= fb::height()) {
                 frame->rax = SYS_ERROR;
                 break;
             }
             fb::put_pixel(static_cast<uint32_t>(frame->rdi),
                           static_cast<uint32_t>(frame->rsi),
                           static_cast<uint32_t>(frame->rdx) & 0x00FFFFFFu);
+            fb::present_rect(static_cast<uint32_t>(frame->rdi),
+                             static_cast<uint32_t>(frame->rsi), 1, 1);
             frame->rax = 0;
             break;
         }
@@ -546,7 +549,7 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
             const uint64_t width = fb::width();
             const uint64_t height = fb::height();
             if (!fb::ready() || frame->rdi >= width ||
-                frame->rsi < fb::SAFE_FIRST_ROW || frame->rsi >= height ||
+                frame->rsi < fb::safe_first_row() || frame->rsi >= height ||
                 frame->rdx == 0 || frame->r10 == 0) {
                 frame->rax = SYS_ERROR;
                 break;
@@ -560,6 +563,10 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                           static_cast<uint32_t>(w),
                           static_cast<uint32_t>(h),
                           static_cast<uint32_t>(frame->r8) & 0x00FFFFFFu);
+            fb::present_rect(static_cast<uint32_t>(frame->rdi),
+                             static_cast<uint32_t>(frame->rsi),
+                             static_cast<uint32_t>(w),
+                             static_cast<uint32_t>(h));
             frame->rax = 0;
             break;
         }
@@ -572,7 +579,7 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
             const uint64_t dst_y = frame->r8;
             if (!fb::ready() || src_w == 0 || src_h == 0 ||
                 src_w > width || src_h > height ||
-                dst_x >= width || dst_y < fb::SAFE_FIRST_ROW || dst_y >= height) {
+                dst_x >= width || dst_y < fb::safe_first_row() || dst_y >= height) {
                 frame->rax = SYS_ERROR;
                 break;
             }
@@ -602,18 +609,25 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                                   pixel & 0x00FFFFFFu);
                 }
             }
+            if (ok) {
+                fb::present_rect(static_cast<uint32_t>(dst_x),
+                                 static_cast<uint32_t>(dst_y),
+                                 static_cast<uint32_t>(draw_w),
+                                 static_cast<uint32_t>(draw_h));
+            }
             frame->rax = ok ? 0 : SYS_ERROR;
             break;
         }
         case SYS_DRAW_TEXT: {
             if (!fb::ready() || frame->rdi >= fb::width() ||
-                frame->rsi < fb::SAFE_FIRST_ROW || frame->rsi >= fb::height()) {
+                frame->rsi < fb::safe_first_row() || frame->rsi >= fb::height()) {
                 frame->rax = SYS_ERROR;
                 break;
             }
             const uintptr_t user_str = static_cast<uintptr_t>(frame->rdx);
             char text[257];
             bool terminated = false;
+            uint32_t cols = 0, max_cols = 0, lines = 1;
             for (size_t i = 0; i < sizeof(text); ++i) {
                 char c;
                 if (!usercopy::copy_from_user(&c,
@@ -625,6 +639,13 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                     terminated = true;
                     break;
                 }
+                if (c == '\n') {
+                    if (cols > max_cols) max_cols = cols;
+                    cols = 0;
+                    ++lines;
+                } else {
+                    ++cols;
+                }
             }
             if (!terminated) {
                 frame->rax = SYS_ERROR;
@@ -634,6 +655,12 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                           static_cast<uint32_t>(frame->rsi),
                           text,
                           static_cast<uint32_t>(frame->r10) & 0x00FFFFFFu);
+            if (cols > max_cols) max_cols = cols;
+            if (max_cols > 0) {
+                fb::present_rect(static_cast<uint32_t>(frame->rdi),
+                                 static_cast<uint32_t>(frame->rsi),
+                                 max_cols * 8, lines * 8);
+            }
             frame->rax = 0;
             break;
         }

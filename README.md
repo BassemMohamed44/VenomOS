@@ -75,6 +75,7 @@ Everything boots directly from BIOS.
 - IDT, remapped 8259 PIC, hardware interrupts (timer + PS/2 keyboard) and CPU exception handling
 - PS/2 keyboard driver (shift, caps lock, extended scancodes)
 - VBE/VESA probe in Stage 2 selects a 1024×768×32 linear framebuffer mode (without switching the display at boot), the kernel maps the 3 MiB frame into a kernel-only high-half window, fills and self-tests it, and exposes an 8×8 bitmap font plus ring 3 drawing syscalls (`put_pixel`, `fill_rect`, `blit`, `draw_text`)
+- Graphics mode (Stage 14.1): the `gfx` shell command switches the display from VGA text to VBE 1024×768×32 graphics through the Bochs/QEMU VBE DISPI ports (`0x1CE`/`0x1CF`), lifting the rows 0–63 VGA reservation and drawing a full-screen welcome screen; if DISPI is unavailable the display stays in VGA text mode (safe fallback)
 - Physical Memory Manager (bitmap frame allocator driven by the `E820` map)
 - Paging: 4 KiB mappings, page protection, per-process address spaces
 - Kernel heap (`kmalloc` / `kfree`) with block splitting, merging, and double-free / corruption detection
@@ -203,6 +204,7 @@ VenomOS
 | `ps` | List live processes: PID, parent PID, state, name, exit code for zombies |
 | `wait` | Block until any child of the shell exits, reap it, and report its exit code |
 | `sleep <ticks>` | Put the shell task to sleep (about 18 ticks per second) |
+| `gfx` | Switch the display from VGA text mode to VBE 1024×768×32 graphics via the VBE DISPI ports and draw a full-screen welcome screen; falls back to VGA text with a message if DISPI is unavailable |
 
 ---
 
@@ -387,7 +389,8 @@ The image is booted as an IDE hard disk. On the first boot of a fresh image the 
 | Read/write locks (kernel `sync::RwLock`, ring 3 `sync_readlock`/`sync_writelock`/`sync_readunlock`/`sync_writeunlock`) | Complete |
 | Blocking keyboard input and per-process read-only file descriptors | Complete |
 | Syscall pointer validation (`usercopy`) | Complete |
-| Framebuffer (VBE 1024×768×32, 8×8 font, `put_pixel`/`fill_rect`/`blit`/`draw_text`) | Complete (text mode stays active; display switch comes with the GUI stages) |
+| Framebuffer (VBE 1024×768×32, 8×8 font, `put_pixel`/`fill_rect`/`blit`/`draw_text`) | Complete |
+| Graphics mode (Stage 14.1: `gfx` command, VBE DISPI `0x1CE`/`0x1CF` switch, rows 0–63 unlocked, safe VGA text fallback) | Complete |
 | PS/2 mouse (IRQ 12, timer-ISR cursor repaint, `mouse_get`/`mouse_cursor`) | Complete |
 | Snake game | Complete (bonus) |
 
@@ -424,7 +427,7 @@ These describe the code as it is today.
 
 **Hardware**
 
-- 8259 PIC only (no APIC), PS/2 keyboard and mouse only. The display still boots into VGA text mode: the 1024×768×32 linear framebuffer is probed, mapped and drawable from kernel and ring 3, with framebuffer rows 0–63 (the first 256 KiB of legacy VGA text/font VRAM) reserved; switching the display to graphics mode (VBE DISPI ports) comes with the GUI stages. No USB or networking yet.
+- 8259 PIC only (no APIC), PS/2 keyboard and mouse only. The display boots into VGA text mode: the 1024×768×32 linear framebuffer is probed, mapped and drawable from kernel and ring 3, with framebuffer rows 0–63 (the first 256 KiB of legacy VGA text/font VRAM) reserved while in text mode. The `gfx` command switches the display to VBE graphics via the VBE DISPI ports (`0x1CE`/`0x1CF`) and unlocks rows 0–63; if DISPI is unavailable it stays in VGA text mode. The switch is one-way for now: while in graphics mode the VGA text console is hidden and shell output is paused (the GUI/window stages render to the framebuffer). No USB or networking yet.
 
 **Build and tooling**
 

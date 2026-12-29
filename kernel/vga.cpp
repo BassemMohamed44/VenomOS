@@ -1,4 +1,5 @@
 #include "vga.hpp"
+#include "fb.hpp"
 #include "../include/io.hpp"
 
 namespace vga {
@@ -55,6 +56,7 @@ void init() {
 }
 
 void clear(Color fg, Color bg) {
+    if (fb::graphics_mode()) return;   // legacy text memory is hidden by VBE graphics
     current_color = make_color(fg, bg);
     for (size_t row = 0; row < VGA_HEIGHT; ++row) {
         for (size_t col = 0; col < VGA_WIDTH; ++col) {
@@ -71,6 +73,7 @@ void set_color(Color fg, Color bg) {
 }
 
 void put_char(char c) {
+    if (fb::graphics_mode()) return;   // legacy text memory is hidden by VBE graphics
     if (c == '\n') {
         cursor_col = 0;
         ++cursor_row;
@@ -115,6 +118,7 @@ void print_colored(const char* str, Color fg, Color bg) {
 }
 
 void put_char_at(size_t row, size_t col, char c, Color fg, Color bg) {
+    if (fb::graphics_mode()) return;
     if (row >= VGA_HEIGHT || col >= VGA_WIDTH) return;
     vga_buffer[row * VGA_WIDTH + col] = make_entry(c, make_color(fg, bg));
 }

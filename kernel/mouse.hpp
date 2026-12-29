@@ -30,4 +30,8 @@ void     mark_consumed();  // clear the moved flag
 
 void set_cursor(bool visible);  // cursor hidden/visible (default visible)
 
+// The framebuffer safe area or display mode changed: re-clamp the position
+// and repaint (or forget) the saved background on the next timer tick.
+void mode_changed();
+
 }

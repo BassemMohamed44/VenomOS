@@ -32,7 +32,9 @@ cannot starve), Phase K (PIE/`ET_DYN` executables), Phase L (host-side
 probe, mapped 1024×768×32 linear frame, 8×8 bitmap font, ring 3 drawing
 syscalls `put_pixel`/`fill_rect`/`blit`/`draw_text`), Phase N
 (Stage 13 PS/2 mouse: i8042 port 2 on IRQ 12, timer-ISR cursor
-repaint, ring 3 `mouse_get`/`mouse_cursor` syscalls),
+repaint, ring 3 `mouse_get`/`mouse_cursor` syscalls), Phase O
+(Stage 14.1 graphics mode: VBE DISPI display switch via `gfx`, rows
+0–63 unlocked, safe VGA text fallback),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1309,6 +1311,54 @@ ring 3 through two syscalls.
   (linking the PIE with a custom -T script changed its file type and
   broke W^X); its layout was already near-minimal.
 
+## Phase O — Graphics mode (Stage 14.1)
+
+- `fb::enter_graphics_mode()` (called by the new `gfx` shell command)
+  switches the active display from the VGA text console to the
+  1024×768×32 VBE mode probed by Stage 2, using the Bochs/QEMU VBE
+  DISPI register interface (index port `0x1CE`, data port `0x1CF`).
+  It checks the DISPI ID (`0xB0C0` family), programs XRES/YRES/BPP/
+  VIRT_WIDTH, enables graphics + linear framebuffer (`ENABLE = 0x41`),
+  and verifies the read-back before touching any framebuffer pixel.
+- On success the frame is cleared to the background color and rows
+  0–63 become drawable: `fb::safe_first_row()` returns 0 in graphics
+  mode and `SAFE_FIRST_ROW` (64) while the display is still in VGA
+  text mode, so `put_pixel` and the ring 3 drawing syscalls unlock the
+  whole 1024×768 frame. `fb::init()` still boots in VGA text mode
+  (all existing tests read the `0xB8000` text console), so the switch
+  is explicit through `gfx` and `fb::graphics_mode()` reports the state.
+- Because legacy VGA text/font VRAM overlaps the top of the frame,
+  `vga::clear` / `put_char` / `put_char_at` are suppressed while
+  `fb::graphics_mode()` is true, preventing stale text writes from
+  corrupting the linear frame. `mouse::mode_changed()` re-clamps the
+  cursor to the new safe area and forgets its remembered background;
+  `clamp_position()` now uses `fb::safe_first_row()`.
+- Safe fallback: if the adapter has no Bochs VBE DISPI interface (ID
+  mismatch) or rejects the mode/read-back, the enable bit is cleared
+  and the display stays in VGA text mode with rows 0–63 still
+  reserved; `gfx` prints a red "VBE graphics mode unavailable -
+  staying in VGA text mode" message in the text console.
+- The graphics welcome screen draws a full-width top bar (rows 0–23),
+  white title text at (8,8) and yellow text at (8,40), which lives
+  entirely in the formerly reserved rows 0–63.
+- `tests/fb_graphics_test.py` boots the image, waits for `VenomOS>`,
+  reads the boot framebuffer record at `0x8F00`, checks row 64 holds
+  the background color, types `gfx`, and verifies:
+  - QEMU `screendump` changes from a 720×400 VGA text PPM to a
+    1024×768 PPM (the display really switched, not just guest memory),
+  - the frame pixels (bar color at rows 0/23, background at row 24
+    and bottom, white title pixels, yellow second-line pixels) and that
+    shell output in graphics mode does not corrupt rows 24–47.
+  A second case boots with `-vga cirrus` (no Bochs DISPI): `gfx` must
+  print the fallback message in the VGA text console and the shell must
+  keep working (`version`). Both cases PASS.
+- Kernel size: `kernel_raw.bin` is 114,872 bytes (limit 122,880; +32
+  bytes over Stage 13 due to the packed `.rodata` link and `-Os` on
+  `fb.cpp`/`mouse.cpp`).
+- Known limitation for now: the switch is one-way; while in graphics
+  mode the VGA text console is hidden and shell output is paused until
+  the framebuffer/window stages render a console/GUI into the frame.
+
 ## Folder structure
 ```
 VenomOS/
@@ -1370,7 +1420,10 @@ space, and runs it as a genuine process - try `run hello.elf`),
 zombies), **`wait`** (blocks until any child of the shell exits,
 reaping it and reporting its exit code), **`sleep <ticks>`** (puts the
 shell task itself to sleep for real, ~18 ticks/second), **`sync`**
-(runs the kernel synchronization self-test).
+(runs the kernel synchronization self-test), **`gfx`** (switches the
+display from VGA text to VBE 1024×768×32 graphics via the VBE DISPI
+ports and draws a welcome screen; safe fallback to VGA text if DISPI
+is unavailable).
 
 ## Honesty notes (kept here on purpose)
 - `kernel_main()` waits using the real hardware timer while the

@@ -52,7 +52,7 @@ void clamp_position() {
     if (g_x < 0) g_x = 0;
     if (g_x > static_cast<int32_t>(fb::width()) - int32_t(CURSOR_W))
         g_x = static_cast<int32_t>(fb::width()) - int32_t(CURSOR_W);
-    if (g_y < static_cast<int32_t>(fb::SAFE_FIRST_ROW)) g_y = static_cast<int32_t>(fb::SAFE_FIRST_ROW);
+    if (g_y < static_cast<int32_t>(fb::safe_first_row())) g_y = static_cast<int32_t>(fb::safe_first_row());
     if (g_y > static_cast<int32_t>(fb::height()) - int32_t(CURSOR_H))
         g_y = static_cast<int32_t>(fb::height()) - int32_t(CURSOR_H);
 }
@@ -114,6 +114,12 @@ void set_cursor(bool visible) {
         put_block(g_x, g_y);
         have_old = false;
     }
+}
+
+void mode_changed() {
+    clamp_position();
+    have_old = false;
+    g_dirty = true;
 }
 
 void init() {

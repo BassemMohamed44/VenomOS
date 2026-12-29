@@ -1,6 +1,7 @@
 #include "fb.hpp"
 #include "fb_font.hpp"
 #include "paging.hpp"
+#include "../include/io.hpp"
 
 namespace fb {
 
@@ -21,13 +22,39 @@ constexpr uintptr_t BOOTFB_ADDR  = 0x8F00;
 constexpr uint32_t  BOOTFB_MAGIC = 0x31424656u;        // 'VFB1'
 constexpr uintptr_t FB_VIRT      = 0xFFFF800000000000ull;
 constexpr uint32_t  BG_COLOR     = 0x00102040u;
+constexpr uint32_t  GFX_BAR_COLOR = 0x00003A6Eu;
 // Stage 2 probes VBE without switching the display, so the VGA text console
 // stays active and legacy VGA owns the first 256 KiB of VRAM (text buffer and
 // font banks), colliding with framebuffer rows 0..63 (see SAFE_FIRST_ROW in
-// fb.hpp). Rows from SAFE_FIRST_ROW..height-1 are safe until the GUI stages
-// switch modes via the VBE DISPI ports.
+// fb.hpp). Rows from SAFE_FIRST_ROW..height-1 are safe until the display is
+// switched to VBE graphics mode through the VBE DISPI ports (Stage 14.1).
+
+// Bochs/QEMU VBE DISPI register interface.
+constexpr uint16_t DISPI_INDEX_PORT = 0x1CE;
+constexpr uint16_t DISPI_DATA_PORT  = 0x1CF;
+constexpr uint16_t DISPI_ID         = 0;
+constexpr uint16_t DISPI_XRES       = 1;
+constexpr uint16_t DISPI_YRES       = 2;
+constexpr uint16_t DISPI_BPP        = 3;
+constexpr uint16_t DISPI_ENABLE     = 4;
+constexpr uint16_t DISPI_VIRT_WIDTH = 6;
+constexpr uint16_t DISPI_ENABLE_GRAPHICS = 0x41;   // enabled | linear framebuffer
+constexpr uint16_t DISPI_ID_MASK    = 0xFFF0;
+constexpr uint16_t DISPI_ID_BASE    = 0xB0C0;
+
+void dispi_write(uint16_t index, uint16_t value) {
+    io::outw(DISPI_INDEX_PORT, index);
+    io::outw(DISPI_DATA_PORT, value);
+}
+
+uint16_t dispi_read(uint16_t index) {
+    io::outw(DISPI_INDEX_PORT, index);
+    return io::inw(DISPI_DATA_PORT);
+}
 
 bool g_ready = false;
+bool g_graphics = false;
+uint32_t g_safe_first_row = SAFE_FIRST_ROW;
 uint8_t* g_base = nullptr;
 uint32_t g_width = 0;
 uint32_t g_height = 0;
@@ -36,6 +63,8 @@ uint32_t g_pitch = 0;
 }  // namespace
 
 bool ready() { return g_ready; }
+bool graphics_mode() { return g_graphics; }
+uint32_t safe_first_row() { return g_safe_first_row; }
 uint32_t width() { return g_width; }
 uint32_t height() { return g_height; }
 uintptr_t phys_addr() {
@@ -43,9 +72,50 @@ uintptr_t phys_addr() {
     return 0;
 }
 
+bool enter_graphics_mode() {
+    if (!g_ready) return false;
+    if (g_graphics) return true;
+    // Only the Bochs/QEMU VBE DISPI interface (used by QEMU's standard VGA)
+    // supports this direct register switch; any other adapter falls back to
+    // the VGA text console.
+    if ((dispi_read(DISPI_ID) & DISPI_ID_MASK) != DISPI_ID_BASE) return false;
+
+    dispi_write(DISPI_ENABLE, 0);
+    dispi_write(DISPI_XRES, static_cast<uint16_t>(g_width));
+    dispi_write(DISPI_YRES, static_cast<uint16_t>(g_height));
+    dispi_write(DISPI_BPP, 32);
+    dispi_write(DISPI_VIRT_WIDTH, static_cast<uint16_t>(g_width));
+    if (dispi_read(DISPI_XRES) != g_width ||
+        dispi_read(DISPI_YRES) != g_height ||
+        dispi_read(DISPI_BPP) != 32) {
+        dispi_write(DISPI_ENABLE, 0);
+        return false;
+    }
+
+    dispi_write(DISPI_ENABLE, DISPI_ENABLE_GRAPHICS);
+    const uint16_t enable = dispi_read(DISPI_ENABLE);
+    if ((enable & DISPI_ENABLE_GRAPHICS) != DISPI_ENABLE_GRAPHICS ||
+        dispi_read(DISPI_XRES) != g_width ||
+        dispi_read(DISPI_YRES) != g_height) {
+        dispi_write(DISPI_ENABLE, 0);
+        return false;
+    }
+
+    // The legacy VGA text/font area is no longer displayed: whole frame usable.
+    g_graphics = true;
+    g_safe_first_row = 0;
+
+    // Graphics-mode welcome screen: proves rows 0..63 are now drawable.
+    fill_rect(0, 0, g_width, g_height, BG_COLOR);
+    fill_rect(0, 0, g_width, 24, GFX_BAR_COLOR);
+    draw_text(8, 8, "VenomOS graphics 1024x768x32", 0x00FFFFFFu);
+    draw_text(8, 40, "VBE DISPI mode switch OK", 0x00FFFF00u);
+    return true;
+}
+
 void put_pixel(uint32_t x, uint32_t y, uint32_t color) {
     if (!g_ready || x >= g_width || y >= g_height) return;
-    if (y < SAFE_FIRST_ROW) return;   // legacy VGA text/font memory lives in rows 0..63
+    if (y < g_safe_first_row) return;   // legacy VGA text/font memory lives in rows 0..63
     *reinterpret_cast<uint32_t*>(g_base + static_cast<uintptr_t>(y) * g_pitch + x * 4) = color;
 }
 

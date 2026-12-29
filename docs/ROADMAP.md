@@ -35,19 +35,20 @@ The status below reflects the code in the repository. Architecture details are i
 - **Host-side tool to stage programs on the disk image**: `tools/mkvenomfs.py` (run via `make install-programs`) adds or replaces files in the VenomFS area of a built image, mirroring the kernel's on-disk format and allocation policy; host-side test `make test-mkvenomfs`, QEMU end-to-end test `tests/ring3_hosttool_test.py`
 - **Framebuffer (Stage 12)**: Stage 2 probes VBE for a 1024×768×32 linear-framebuffer mode without switching the display (the VGA text console stays active), the kernel maps the 3 MiB frame at a kernel-only high-half window (`fb::init()`, boot self-test), fills it with a known background color and draws a smoke screen with an 8×8 bitmap font (`kernel/fb_font.cpp`); ring 3 drawing syscalls `put_pixel`, `fill_rect`, `blit`, `draw_text` (28–31) validate user pointers with `usercopy` and clamp to the screen while leaving the legacy VGA text/font rows 0–63 (first 256 KiB of VRAM) reserved; tests `tests/fb_boot_test.py` and `tests/ring3_fb_test.py`
 - **Mouse (Stage 13)**: PS/2 mouse on IRQ 12 (`kernel/mouse.cpp`): stream-mode deltas from the i8042 port 2, absolute cursor position clamped to the safe framebuffer area, and a small white triangle cursor painted by the timer ISR (remembered-background restore so it can move without artifacts); ring 3 syscalls `mouse_get`/`mouse_cursor` (32–33) with user pointer validation; test `tests/ring3_mouse_test.py`
+- **Graphics mode (Stage 14.1)**: `gfx` shell command switches the display from VGA text to VBE 1024×768×32 graphics via the Bochs/QEMU VBE DISPI ports (`0x1CE`/`0x1CF`), lifting the rows 0–63 VGA text/font reservation (`fb::safe_first_row()`) and drawing a full-screen welcome screen; if DISPI is unavailable the display stays in VGA text mode with a fallback message. `tests/fb_graphics_test.py` verifies the switch (`screendump` changes from 720×400 to 1024×768 plus pixel checks) and the fallback path (`-vga cirrus`)
 - Interactive shell, including `ps`, `wait`, `sleep`, `run`, `meminfo`, `memtest`
 - Snake game (bonus)
 - Boot-time self-tests (paging, usercopy, task lifecycle, synchronization primitives, ring 3, ELF loader, filesystem)
 
 ## In Progress
 
-- Nothing in progress. See the open issues in the tracker.
+- **Stage 14 — Window server**: 14.1 Graphics Mode complete; 14.2 Framebuffer improvements, 14.3 Mouse events, 14.4 Window management and 14.5 Window compositor pending.
 
 ## Planned
 
 **Graphics and input (strict order, stages 14–16)**
 
-- **Stage 14 — Window server**: window create/move/resize/close, focus and z-order driven by mouse + framebuffer; switching the display to VBE graphics mode via the VBE DISPI ports (0x1CE/0x1CF) lands here.
+- **Stage 14 — Window server (remaining sub-stages)**: framebuffer drawing/double buffering, mouse events, window create/move/close/active-window management, and a compositor (focus and Z-order) driving the VBE graphics framebuffer.
 - **Stage 15 — GUI toolkit**: widget layer (button, label, event loop) over stages 13–14.
 - **Stage 16 — First GUI app**: a small in-GUI program proving the whole stack end to end.
 

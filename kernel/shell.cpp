@@ -1,8 +1,10 @@
 #include "shell.hpp"
 
 #include "fat32.hpp"
+#include "fb.hpp"
 #include "fs.hpp"
 #include "heap.hpp"
+#include "mouse.hpp"
 #include "pmm.hpp"
 #include "process.hpp"
 #include "ring3.hpp"
@@ -141,7 +143,20 @@ void execute() {
     if (token_is(command, token_len, "help")) {
         vga::print("Commands: help, clear, version, whoami, snake, meminfo, memtest,\n");
         vga::print("          usermode, stackoverflow, tasks, ls, cat, write, rm, run, ps, wait, sleep,\n");
-        vga::print("          sync, stress [full], fat ls [path], fat cat <path>\n");
+        vga::print("          sync, stress [full], fat ls [path], fat cat <path>, gfx\n");
+    } else if (token_is(command, token_len, "gfx")) {
+        if (fb::graphics_mode()) {
+            vga::print("Graphics mode is already active.\n");
+        } else {
+            vga::print("Switching to VBE graphics mode (1024x768x32)...\n");
+            if (fb::enter_graphics_mode()) {
+                mouse::mode_changed();
+            } else {
+                vga::set_color(vga::Color::LightRed, vga::Color::Black);
+                vga::print("VBE graphics mode unavailable - staying in VGA text mode.\n");
+                vga::set_color(vga::Color::White, vga::Color::Black);
+            }
+        }
     } else if (token_is(command, token_len, "clear")) {
         vga::clear(vga::Color::LightGrey, vga::Color::Black);
     } else if (token_is(command, token_len, "version")) {

@@ -2,7 +2,7 @@
 
 #include "../include/stdint.hpp"
 
-// Stage 12.1: linear framebuffer (VBE 1024x768x32, selected by stage 2).
+// Stage 12.1/14.1: linear framebuffer (VBE 1024x768x32, selected by stage 2).
 // The frame is mapped into a kernel-only virtual window; user programs
 // never get a pointer into it. Colors are 0x00RRGGBB (XRGB8888).
 namespace fb {
@@ -12,11 +12,22 @@ namespace fb {
 // slots (VGA planar plane 2) that QEMU/Bios use to render glyphs. That is the
 // first 64 rows of the 4096-byte-pitch framebuffer; rows from SAFE_FIRST_ROW
 // onward stay drawable until the GUI stages switch the display to VBE
-// graphics mode, at which point the whole frame becomes usable.
+// graphics mode (Stage 14.1, VBE DISPI ports 0x1CE/0x1CF), at which point
+// the whole frame becomes usable.
 constexpr uint32_t SAFE_FIRST_ROW = 64;
 
 bool init();
 bool ready();
+
+// True while the display has been switched to VBE linear graphics mode.
+bool graphics_mode();
+// First row that may be drawn: 0 in graphics mode, SAFE_FIRST_ROW otherwise.
+uint32_t safe_first_row();
+
+// Switch the VGA text display to VBE 1024x768x32 graphics mode through the
+// Bochs/QEMU VBE DISPI ports. On any failure the display stays in VGA text
+// mode and the frame remains reserved above SAFE_FIRST_ROW.
+bool enter_graphics_mode();
 
 uint32_t width();
 uint32_t height();

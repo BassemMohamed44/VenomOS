@@ -31,10 +31,13 @@ SECTIONS
         *(.text.*)
     }
 
-    /* W^X: code, read-only data and writable data each start on their own
-       4 KiB page, so paging::protect_kernel_image() can give each a distinct
-       permission (R+X, R+NX, RW+NX). */
-    . = ALIGN(4096);
+    /* W^X: paging::protect_kernel_image() splits the first 2 MiB identity
+       mapping into 4 KiB pages and sets per-page permissions from the
+       boundaries below (code: R+X, rodata: R+NX, data/bss: RW+NX).
+       .rodata is packed directly after .text (a page straddling the
+       code/rodata boundary simply takes the code flags, which is safe
+       since rodata is not writable) to avoid wasting a page; .data must
+       stay page-aligned so the loader/segview sees a clean RW segment. */
     kernel_text_end = .;
 
     .rodata : {
@@ -42,8 +45,9 @@ SECTIONS
         *(.rodata.*)
     }
 
-    . = ALIGN(4096);
     kernel_rodata_end = .;
+    . = ALIGN(4096);
+    kernel_data_start = .;
 
     .data : {
         *(.data)

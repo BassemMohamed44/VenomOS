@@ -48,7 +48,7 @@ The disk image is `stage1` (512 bytes) + `stage2` (exactly 3072 bytes) + the ker
 ## 2. Interrupts and Exceptions (`kernel/interrupts.*`)
 
 - 256 IDT gates, all pointing at assembly stubs (`interrupts.asm`) that build an `InterruptFrame` and call `interrupt_dispatch()`.
-- The 8259 PIC is remapped to vectors 32-47. Only IRQ0 (timer) and IRQ1 (keyboard) are unmasked. The timer runs at the default PIT rate (about 18.2 ticks per second) and drives the scheduler. The ATA driver is polled and uses no IRQ.
+- The 8259 PIC is remapped to vectors 32-47. IRQ0 (timer), IRQ1 (keyboard) and IRQ12 (PS/2 mouse, via the i8042 port 2 IRQ) are unmasked; the main loop also polls the keyboard. The timer runs at the default PIT rate (about 18.2 ticks per second) and drives the scheduler plus the mouse cursor repaint. The ATA driver is polled and uses no IRQ.
 - Vector `0x80` is a DPL 3 gate used for system calls.
 - A `#GP` or page fault raised from ring 3 is reported, and the offending task is terminated with exit code `-1`. A page fault on a registered stack guard page is reported as a stack overflow. Any other CPU exception raised from ring 3 also terminates only that task. NMI, double fault, machine check and every exception raised in ring 0 halt the machine.
 
@@ -184,6 +184,7 @@ Any failure frees what was allocated and reports a specific error message. `proc
 |-----------|-------|-------|
 | VGA text terminal | `vga.*` | 80x25, colors, scrolling, hardware cursor |
 | PS/2 keyboard | `keyboard.*` | Scancode translation, shift, caps lock, extended scancodes, blocking reader registry |
+| PS/2 mouse | `mouse.*` | i8042 port 2 in stream mode on IRQ 12; absolute position (clamped to the safe framebuffer area), buttons, and a small triangle cursor painted by the timer ISR with remembered-background restore |
 | Shell | `shell.*` | Command list in the [README](../README.md#shell-commands) |
 | Snake | `snake.*` | Runs inside the shell using the keyboard and VGA drivers |
 
@@ -208,7 +209,7 @@ Summarized from the code; the full list lives in the [README](../README.md#known
 
 - Single core, priority-band round robin (0..15, all tasks default to 0). Mutexes, semaphores, condition variables and read/write locks support blocking, timed and non-blocking/notification operations as applicable and are exposed to ring 3 through per-process handles (16-object global pool, up to 8 handles per process, inherited by `spawn` children).
 - Memory management covers the first 1 GiB of RAM only.
-- Thirty-one syscalls; ring 3 can start a child with `spawn` (arguments and environment included), reap one with `waitpid`, block on console input, open up to five read-only file descriptors per process, use mutex/semaphore/condvar/rwlock handles, and draw to the framebuffer (`put_pixel`/`fill_rect`/`blit`/`draw_text`). The shell's `wait` reaps any child.
+- Thirty-three syscalls; ring 3 can start a child with `spawn` (arguments and environment included), reap one with `waitpid`, block on console input, open up to five read-only file descriptors per process, use mutex/semaphore/condvar/rwlock handles, draw to the framebuffer (`put_pixel`/`fill_rect`/`blit`/`draw_text`), and read the PS/2 mouse state and show/hide the cursor (`mouse_get`/`mouse_cursor`). The shell's `wait` reaps any child.
 - Static ELF64 only: `ET_EXEC` or relocational-free static `ET_DYN` (PIE, loaded at the fixed 32 GiB base). No ELF relocations are processed and there is no dynamic linker (`PT_INTERP` is rejected). 64 KiB maximum, fixed 16 KiB stack.
 - VenomFS is flat, with 64 files and at most 4 extents per file, on a fixed 16 MiB area. The FAT32 volume after it is mounted read-only by `kernel/fat32.cpp` (8.3 names, no LFN).
-- PIC, PS/2 keyboard and VGA text mode for the active display; the 1024×768×32 linear framebuffer is mapped and drawable but the display mode is not switched yet (rows 0–63 reserved for legacy VGA text/font memory). No mouse or networking.
+- PIC, PS/2 keyboard and mouse, and VGA text mode for the active display; the 1024×768×32 linear framebuffer is mapped and drawable but the display mode is not switched yet (rows 0–63 reserved for legacy VGA text/font memory). No USB or networking.

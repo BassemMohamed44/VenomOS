@@ -223,6 +223,8 @@ void destroy_address_space(uint64_t pml4_phys) {
 
 extern "C" uint8_t kernel_text_end;
 extern "C" uint8_t kernel_rodata_end;
+extern "C" uint8_t kernel_data_start;
+extern "C" uint8_t kernel_bss_end;
 
 bool protect_kernel_image() {
     uint64_t* pml4 = table_ptr(read_cr3() & ADDR_MASK);
@@ -235,19 +237,32 @@ bool protect_kernel_image() {
     const uintptr_t text_start = 0x100000;
     const uintptr_t text_end = reinterpret_cast<uintptr_t>(&kernel_text_end);
     const uintptr_t rodata_end = reinterpret_cast<uintptr_t>(&kernel_rodata_end);
-    if (text_end <= text_start || rodata_end < text_end || rodata_end > 0x200000) return false;
+    const uintptr_t data_start = reinterpret_cast<uintptr_t>(&kernel_data_start);
+    const uintptr_t bss_end = reinterpret_cast<uintptr_t>(&kernel_bss_end);
+    // rodata must cross at least one page boundary so that the last code
+    // page (which is R+X, hence read-only) cannot contain writable data.
+    if (text_end <= text_start || rodata_end < text_end + 4096 || bss_end < rodata_end ||
+        data_start < rodata_end || bss_end > 0x200000) return false;
 
     uintptr_t frame = pmm::alloc_frame();
     if (frame == 0) return false;
     uint64_t* pt = table_ptr(frame);
 
+    // Sections are packed (no 4 KiB gaps): a page can straddle a section
+    // boundary, so each page takes the permission of its most demanding
+    // member. Code pages are R+X (never writable, W^X); the guard above
+    // ensures a code page never co-maps data, so the remaining pages are
+    // simply R+NX (rodata) or RW+NX (data/bss and empty tail).
     for (uint64_t i = 0; i < 512; ++i) {
-        const uintptr_t addr = static_cast<uintptr_t>(i) * 4096;
-        uint64_t flags;
-        if (addr >= text_start && addr < text_end)        flags = PAGE_PRESENT;                              // R+X
-        else if (addr >= text_end && addr < rodata_end)   flags = PAGE_PRESENT | PAGE_NX;                    // R
-        else                                              flags = PAGE_PRESENT | PAGE_WRITABLE | PAGE_NX;    // RW
-        pt[i] = addr | flags;
+        const uintptr_t a = static_cast<uintptr_t>(i) * 4096;
+        const uintptr_t n = a + 4096;
+        const bool has_code = a < text_end && n > text_start;
+        const bool has_data = a < bss_end && n > data_start;
+        const bool has_ro   = a < rodata_end && n > text_end;
+        if (has_code)                 pt[i] = a | PAGE_PRESENT;
+        else if (has_data)            pt[i] = a | PAGE_PRESENT | PAGE_WRITABLE | PAGE_NX;
+        else if (has_ro)              pt[i] = a | PAGE_PRESENT | PAGE_NX;
+        else                          pt[i] = a | PAGE_PRESENT | PAGE_WRITABLE | PAGE_NX;
     }
 
     asm volatile("" : : : "memory");
@@ -311,9 +326,14 @@ bool self_test() {
             if (k_pd[0] & PAGE_NX) return false;      // not split: the 2 MiB page must at least be executable
         } else {
             uint64_t* kpt = table_ptr(k_pd[0] & ADDR_MASK);
+            // .rodata is packed after .text, so the boundary pages are
+            // mixed (and take code flags); sample a page fully inside each
+            // section instead: the first code page, the page holding the
+            // rodata tail (ends before the aligned .data), and .data.
             const uintptr_t text_page = 0x100000 / 4096;
-            const uintptr_t data_page = reinterpret_cast<uintptr_t>(&kernel_rodata_end) / 4096;
-            const uintptr_t ro_page = reinterpret_cast<uintptr_t>(&kernel_text_end) / 4096;
+            const uintptr_t ro_page = (reinterpret_cast<uintptr_t>(&kernel_rodata_end) & ~0xFFFULL) / 4096;
+            const uintptr_t data_page = reinterpret_cast<uintptr_t>(&kernel_data_start) / 4096;
+            if (ro_page * 4096 < 0x100000 || (ro_page + 1) * 4096 > reinterpret_cast<uintptr_t>(&kernel_data_start)) return false;  // sanity: ro_page must be a pure-rodata page
             if (!(kpt[text_page] & PAGE_PRESENT) || (kpt[text_page] & (PAGE_WRITABLE | PAGE_NX))) return false;  // code: R+X
             if ((kpt[ro_page] & (PAGE_WRITABLE)) || !(kpt[ro_page] & PAGE_NX)) return false;                      // rodata: R+NX
             if (!(kpt[data_page] & PAGE_WRITABLE) || !(kpt[data_page] & PAGE_NX)) return false;                   // data: RW+NX

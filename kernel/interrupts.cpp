@@ -6,6 +6,7 @@
 #include "fs.hpp"
 #include "heap.hpp"
 #include "keyboard.hpp"
+#include "mouse.hpp"
 #include "syncobj.hpp"
 #include "process.hpp"
 #include "ring3.hpp"
@@ -71,6 +72,11 @@ constexpr uint64_t SYS_PUT_PIXEL = 28; // (x, y, color) -> 0, or -1.
 constexpr uint64_t SYS_FILL_RECT = 29; // (x, y, w, h=r10, color=r8) -> 0, or -1.
 constexpr uint64_t SYS_BLIT = 30;      // (user_pixels, src_w, src_h, dst_x=r10, dst_y=r8) -> 0, or -1.
 constexpr uint64_t SYS_DRAW_TEXT = 31; // (x, y, user_str, color=r10) -> 0, or -1.
+constexpr uint64_t SYS_MOUSE_GET = 32; // (user uint8_t* buttons_out,
+                                       //  user int* x_out=r10, user int* y_out=r8)
+                                       // -> 1 if the cursor moved since this caller
+                                       // last consumed the event, else 0; -1 error.
+constexpr uint64_t SYS_MOUSE_CURSOR = 33; // (visible) -> 0, or -1.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -114,8 +120,8 @@ void remap_pic() {
     io::outb(PIC1_DATA, PIC_ICW4_8086);
     io::outb(PIC2_DATA, PIC_ICW4_8086);
 
-    io::outb(PIC1_DATA, 0xFC);
-    io::outb(PIC2_DATA, 0xFF);
+    io::outb(PIC1_DATA, 0xFC);       // unmask IRQ0 only
+    io::outb(PIC2_DATA, 0xFD);       // unmask IRQ12 (PS/2 mouse) only
 }
 
 void send_eoi(uint8_t irq) {
@@ -631,6 +637,38 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
             frame->rax = 0;
             break;
         }
+        case SYS_MOUSE_GET: {
+            const uintptr_t buttons_ptr = static_cast<uintptr_t>(frame->rdi);
+            const uintptr_t x_ptr = static_cast<uintptr_t>(frame->r10);
+            const uintptr_t y_ptr = static_cast<uintptr_t>(frame->r8);
+            if (!mouse::ready() ||
+                !usercopy::validate_user_range(buttons_ptr, 1, true) ||
+                !usercopy::validate_user_range(x_ptr, 4, true) ||
+                !usercopy::validate_user_range(y_ptr, 4, true)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            uint8_t buttons = mouse::buttons();
+            int32_t x = static_cast<int32_t>(mouse::x());
+            int32_t y = static_cast<int32_t>(mouse::y());
+            if (!usercopy::copy_to_user(reinterpret_cast<void*>(buttons_ptr),
+                    &buttons, 1) ||
+                !usercopy::copy_to_user(reinterpret_cast<void*>(x_ptr),
+                    &x, 4) ||
+                !usercopy::copy_to_user(reinterpret_cast<void*>(y_ptr),
+                    &y, 4)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            frame->rax = mouse::moved() ? 1 : 0;
+            mouse::mark_consumed();
+            break;
+        }
+        case SYS_MOUSE_CURSOR: {
+            mouse::set_cursor(frame->rdi != 0);
+            frame->rax = 0;
+            break;
+        }
         default:
             frame->rax = static_cast<uint64_t>(-1);
             break;
@@ -996,9 +1034,12 @@ extern "C" void interrupt_dispatch(InterruptFrame* frame) {
             ++timer_ticks;
             send_eoi(irq);
             scheduler::tick();
+            mouse::tick();
             return;
         } else if (irq == 1) {
             keyboard::handle_irq();
+        } else if (irq == 12) {
+            mouse::handle_irq();
         }
         send_eoi(irq);
     }

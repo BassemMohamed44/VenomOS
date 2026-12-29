@@ -244,6 +244,8 @@ User programs enter the kernel with `int 0x80`. The syscall number goes in `rax`
 | 29 | `SYS_FILL_RECT` | `rdi` = x, `rsi` = y, `rdx` = w, `r10` = h, `r8` = color | Fills a rectangle clamped to the screen; returns `0`, or `-1` on a zero-sized/out-of-bounds rectangle |
 | 30 | `SYS_BLIT` | `rdi` = pixel buffer, `rsi` = src width, `rdx` = src height, `r10` = dst x, `r8` = dst y | Copies a row-major buffer of 32-bit `0x00RRGGBB` pixels into the framebuffer (clipped at the screen edge); the buffer is validated with `usercopy`. Returns `0`, or `-1` on bad size/pointer/position |
 | 31 | `SYS_DRAW_TEXT` | `rdi` = x, `rsi` = y, `rdx` = string pointer, `r10` = color | Draws a NUL-terminated string (at most 256 characters, `\n` supported) with the 8×8 bitmap font; the string is copied with `usercopy`. Returns `0`, or `-1` on bad pointer/position |
+| 32 | `SYS_MOUSE_GET` | `rdi` = `uint8_t*` buttons out, `r10` = `int32_t*` x out, `r8` = `int32_t*` y out | Reads the PS/2 mouse state: absolute cursor position and buttons (`0x1`/`0x2`/`0x4` left/middle/right); returns `1` if the pointer moved since the previous call, `0` otherwise, `-1` on bad pointers or no mouse |
+| 33 | `SYS_MOUSE_CURSOR` | `rdi` = `1` show / `0` hide | Shows or hides the on-screen cursor (visible by default); returns `0` |
 
 Any other number returns `-1`.
 
@@ -334,6 +336,8 @@ User programs call `int 0x80` with the number in `rax` and arguments in `rdi`, `
 | 29 | fill_rect | x, y, w, h (r10), color (r8) | 0, or -1; rectangle is clamped to the screen, rows 0–63 are reserved for legacy VGA text/font VRAM in text mode |
 | 30 | blit | pixels, src_w, src_h, dst_x (r10), dst_y (r8) | 0, or -1; copies a row-major buffer of 32-bit `0x00RRGGBB` pixels, clipped to the screen, pointer validated with `usercopy` |
 | 31 | draw_text | x, y, string, color (r10) | 0, or -1; draws a NUL-terminated string (max 256 chars, `\n` supported) with the 8×8 bitmap font |
+| 32 | mouse_get | buttons* (out), x* (r10, out), y* (r8, out) | 1 if the pointer moved since the last call, 0, or -1 on bad pointers/no mouse; position is absolute, buttons are `0x1`/`0x2`/`0x4` |
+| 33 | mouse_cursor | show (1) / hide (0) | 0; the small white triangle cursor is visible by default |
 
 Each process has its own 8-entry descriptor table: `0` console input, `1`/`2` console output, and up to five read-only file descriptors with independent offsets. Descriptors are not inherited by children. Files are still read-only through descriptors; `write` and `readfile` remain path-based.
 
@@ -384,6 +388,7 @@ The image is booted as an IDE hard disk. On the first boot of a fresh image the 
 | Blocking keyboard input and per-process read-only file descriptors | Complete |
 | Syscall pointer validation (`usercopy`) | Complete |
 | Framebuffer (VBE 1024×768×32, 8×8 font, `put_pixel`/`fill_rect`/`blit`/`draw_text`) | Complete (text mode stays active; display switch comes with the GUI stages) |
+| PS/2 mouse (IRQ 12, timer-ISR cursor repaint, `mouse_get`/`mouse_cursor`) | Complete |
 | Snake game | Complete (bonus) |
 
 Several items that earlier revisions of this README listed as "Planned" (Physical Memory Manager, Heap Allocator, Virtual Memory Manager, ATA Driver, Process Scheduler, Multitasking, User Mode, ELF Loader, System Calls) are implemented now. VenomFS is a custom filesystem, not FAT.
@@ -419,7 +424,7 @@ These describe the code as it is today.
 
 **Hardware**
 
-- 8259 PIC only (no APIC), PS/2 keyboard only. The display still boots into VGA text mode: the 1024×768×32 linear framebuffer is probed, mapped and drawable from kernel and ring 3, with framebuffer rows 0–63 (the first 256 KiB of legacy VGA text/font VRAM) reserved; switching the display to graphics mode (VBE DISPI ports) comes with the GUI stages. No mouse, USB or networking yet.
+- 8259 PIC only (no APIC), PS/2 keyboard and mouse only. The display still boots into VGA text mode: the 1024×768×32 linear framebuffer is probed, mapped and drawable from kernel and ring 3, with framebuffer rows 0–63 (the first 256 KiB of legacy VGA text/font VRAM) reserved; switching the display to graphics mode (VBE DISPI ports) comes with the GUI stages. No USB or networking yet.
 
 **Build and tooling**
 

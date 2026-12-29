@@ -30,7 +30,9 @@ priority rises while a task waits in Ready, so low-priority ready tasks
 cannot starve), Phase K (PIE/`ET_DYN` executables), Phase L (host-side
 `tools/mkvenomfs.py` staging tool), Phase M (Stage 12 framebuffer: VBE
 probe, mapped 1024×768×32 linear frame, 8×8 bitmap font, ring 3 drawing
-syscalls `put_pixel`/`fill_rect`/`blit`/`draw_text`),
+syscalls `put_pixel`/`fill_rect`/`blit`/`draw_text`), Phase N
+(Stage 13 PS/2 mouse: i8042 port 2 on IRQ 12, timer-ISR cursor
+repaint, ring 3 `mouse_get`/`mouse_cursor` syscalls),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1214,6 +1216,98 @@ QEMU's `pmemsave 0xB8000`.
   after the 256 KiB reservation shows readable text-mode glyphs. Sizes
   stay within budget: stage 1 is 512 bytes, stage 2 is 3072 bytes, and
   `kernel_raw.bin` is 118,936 bytes (limit 122,880).
+
+## Phase N — Mouse (Stage 13)
+
+Stage 13 adds a real input device with an interrupt: the PS/2 mouse,
+wired to the display through the Stage 12 framebuffer and exposed to
+ring 3 through two syscalls.
+
+### N.1 — i8042 setup and IRQ 12 (13.1)
+
+- `kernel/mouse.cpp`: full i8042 port 2 initialization, run from
+  `kernel_main()` right after `interrupts::init()` and before `sti`:
+  1. `0xFF` diagnostics on the closed port (expects a baud-rate ACK).
+  2. `0xA9` — re-open port 2, which resets the mouse to stream mode
+     (1:1, signed 3-byte packets) and enables its output.
+  3. Read-modify-write the controller configuration byte to set bit 5
+     (controller interrupt on port 2 activity).
+  4. Drain stale bytes emitted by the reset, then arm the state:
+     visible cursor at the default position (160, 200).
+- `kernel/interrupts.cpp`: IRQ 12 is unmasked in the slave PIC and
+  routed to `mouse::handle_irq()`, which reads the 3-byte packet,
+  caches the button flags, drops packets with the Y-overflow flag, and
+  applies signed `dx`/`dy` deltas to the absolute position (clamped to
+  the safe framebuffer area, rows `SAFE_FIRST_ROW..height`). A non-zero
+  delta sets `g_moved`, which `SYS_MOUSE_GET` clears on read
+  (`mouse::mark_consumed()`).
+- The PIC layout is unchanged: master base 32, slave base 40, so
+  IRQ 12 is vector 52 (0x34).
+
+### N.2 — Cursor repaint from the timer ISR (13.2)
+
+- The cursor is a 6×6 white triangle (`CURSOR_FG`), top-left pixel is
+  the pointer tip so the reported `(x, y)` is exactly the aimed pixel.
+- All pixel work happens in `mouse::tick()`, called from the timer
+  ISR. Moving = restore the pixels remembered under the old position,
+  paint the glyph at the new one, and remember what is now underneath
+  (remembered-background restore — artifact-free without any
+  offscreen buffer).
+- Show/hide works from any context (including ring 3) because only the
+  visibility flag and a dirty flag are touched there; the actual pixel
+  writes always run on a timer tick, so there is exactly one repaint
+  context.
+- **A real bug found while building this:** `mouse::init()` runs
+  before `fb::init()`, and the first tick used to clear the dirty flag
+  even while the framebuffer was not mapped yet — the flag was consumed
+  before the frame existed and the cursor never painted. Fix:
+  `tick()` keeps the dirty flag set until `fb::ready()`.
+
+### N.3 — Ring 3 syscalls 32–33 (13.3)
+
+- `SYS_MOUSE_GET` (32) — `(buttons, x, y)` in `rdi`/`r10`/`r8`; copies
+  the current button mask and position into user space with pointer
+  validation (any kernel-space pointer returns −1) and clears the
+  moved flag on success.
+- `SYS_MOUSE_CURSOR` (33) — `(visible)` in `rdi`; shows or hides the
+  cursor (the pixel work still happens on the next timer tick).
+- W^X stays intact: user programs exchange positions and masks, never
+  pointers into the frame.
+
+### N.4 — Verified
+
+- `tests/ring3_mouse_test.py`: boots the system, waits for the prompt,
+  lets the timer ISR paint the default cursor, then reads the linear
+  frame (boot record at `0x8F00` + `pmemsave`) and asserts the 6×6
+  glyph pixel by pixel at the default position. It then runs an
+  injected ring 3 program (against `hello.elf`) that exercises the
+  good and bad-pointer paths of both syscalls and prints `MPASS`, and
+  re-checks the glyph after the program ends.
+- The headless QEMU environment has no PS/2 motion source, so motion
+  itself is verified by construction (stream mode 1:1 signed deltas,
+  overflow-flag drop, clamped absolute position); position, buttons,
+  visibility and the framebuffer pixels are asserted for real.
+- Kernel sizes: `kernel_raw.bin` is 114,840 bytes (limit 122,880) —
+  `mouse.o` costs about 1.4 KiB of `.text` and the IRQ/syscall wiring
+  is absorbed by the packed link (`.rodata` directly after `.text`)
+  without touching the 240-sector budget.
+- Budget fix found while wiring the mouse: the embedded demo ELFs
+  incbin'd into kernel `.rodata` carried a 4 KiB gap per section
+  (`user_link.ld` page-aligned `.rodata`/`.data`), so the large
+  condvar/rwlock test injections pushed `.rodata` past the `.data`
+  page boundary and the linked kernel grew past 122,880 bytes.
+  `kernel/user_link.ld` now packs `.rodata` at 32-byte alignment
+  right after `.text` (the kernel's ELF loader maps whole pages
+  itself and its validator only checks `p_vaddr % p_align ==
+  p_offset % p_align`, so that section gap was pure slack), while
+  `.data`/`.bss` stay page-aligned in their own writable segment:
+  packing them into the text section would produce one RWE segment
+  and the loader's W^X check rejects it. `demo_hello.elf`
+  shrank from 9112 to about 5144 bytes, the raw kernel dropped
+  118,936 → 114,840, and the condvar/rwlock injections build again
+  with headroom to spare. The PIE demo keeps its default link
+  (linking the PIE with a custom -T script changed its file type and
+  broke W^X); its layout was already near-minimal.
 
 ## Folder structure
 ```

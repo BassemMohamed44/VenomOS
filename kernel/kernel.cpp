@@ -1,6 +1,7 @@
 #include "keyboard.hpp"
 #include "interrupts.hpp"
 #include "kernel.hpp"
+#include "mouse.hpp"
 #include "paging.hpp"
 #include "heap.hpp"
 #include "pmm.hpp"
@@ -50,6 +51,7 @@ extern "C" void kernel_main()
 
     keyboard::init();
     interrupts::init();
+    mouse::init();  // PS/2 mouse on IRQ 12 (Stage 13); needs interrupts active
     asm volatile("sti");
 
     wait_real_ticks(54);

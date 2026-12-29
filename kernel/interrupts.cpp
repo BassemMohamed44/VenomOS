@@ -77,6 +77,8 @@ constexpr uint64_t SYS_MOUSE_GET = 32; // (user uint8_t* buttons_out,
                                        // -> 1 if the cursor moved since this caller
                                        // last consumed the event, else 0; -1 error.
 constexpr uint64_t SYS_MOUSE_CURSOR = 33; // (visible) -> 0, or -1.
+constexpr uint64_t SYS_MOUSE_POLL = 34;   // (user mouse::Event* out) -> 1 event,
+                                          // 0 queue empty, or -1 error.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -120,8 +122,8 @@ void remap_pic() {
     io::outb(PIC1_DATA, PIC_ICW4_8086);
     io::outb(PIC2_DATA, PIC_ICW4_8086);
 
-    io::outb(PIC1_DATA, 0xFC);       // unmask IRQ0 only
-    io::outb(PIC2_DATA, 0xFD);       // unmask IRQ12 (PS/2 mouse) only
+    io::outb(PIC1_DATA, 0xF8);       // unmask IRQ0, IRQ1 and IRQ2 (cascade to slave PIC)
+    io::outb(PIC2_DATA, 0xEF);       // unmask IRQ12 (PS/2 mouse) only
 }
 
 void send_eoi(uint8_t irq) {
@@ -694,6 +696,26 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
         case SYS_MOUSE_CURSOR: {
             mouse::set_cursor(frame->rdi != 0);
             frame->rax = 0;
+            break;
+        }
+        case SYS_MOUSE_POLL: {
+            const uintptr_t event_ptr = static_cast<uintptr_t>(frame->rdi);
+            if (!mouse::ready() ||
+                !usercopy::validate_user_range(event_ptr, sizeof(mouse::Event), true)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            mouse::Event event = {};
+            if (!mouse::poll_event(&event)) {
+                frame->rax = 0;
+                break;
+            }
+            if (!usercopy::copy_to_user(reinterpret_cast<void*>(event_ptr),
+                    &event, sizeof(event))) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            frame->rax = 1;
             break;
         }
         default:

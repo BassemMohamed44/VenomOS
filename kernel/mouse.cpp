@@ -12,10 +12,15 @@ constexpr uint8_t STATUS_PORT = 0x64;
 constexpr uint8_t STATUS_OUTPUT_FULL = 0x01;
 constexpr uint8_t STATUS_INPUT_FULL = 0x02;
 
+constexpr uint8_t CMD_READ_CONFIG = 0x20;
 constexpr uint8_t CMD_WRITE_CONFIG = 0x60;
-constexpr uint8_t CMD_ENABLE_PORT2 = 0xA9;
-constexpr uint8_t CMD_RESET = 0xFF;
-constexpr uint8_t PORT2_IRQ_ENABLE = 0x20;
+constexpr uint8_t CMD_ENABLE_PORT2 = 0xA8;
+constexpr uint8_t CMD_WRITE_PORT2 = 0xD4;
+constexpr uint8_t CONFIG_PORT2_IRQ = 0x02;
+constexpr uint8_t CONFIG_PORT2_CLOCK_DISABLED = 0x20;
+constexpr uint8_t MOUSE_SET_DEFAULTS = 0xF6;
+constexpr uint8_t MOUSE_ENABLE_REPORTING = 0xF4;
+constexpr uint8_t MOUSE_ACK = 0xFA;
 
 // Small white triangle; the top-left pixel is the pointer tip, so the
 // reported (x, y) is exactly the pixel the user aims at.
@@ -39,6 +44,34 @@ uint8_t g_buttons;
 uint32_t old_x;
 uint32_t old_y;
 uint32_t old_px[CURSOR_W * CURSOR_H];
+
+// Ring buffer of movement and button events (Stage 14.3). IRQ 12 is the
+// only producer; SYS_MOUSE_POLL is the consumer. Both sides use a brief
+// CLI/STI critical section or run with interrupts disabled.
+constexpr uint8_t EVENT_QUEUE_SIZE = 64;
+Event event_queue[EVENT_QUEUE_SIZE];
+volatile uint8_t event_head = 0;
+volatile uint8_t event_tail = 0;
+
+// PS/2 mouse packet assembly (3 bytes). The i8042 can deliver one byte
+// per IRQ 12, so bytes are collected across interrupts.
+uint8_t packet[3];
+uint8_t packet_index = 0;
+
+void enqueue_event(uint8_t type, uint8_t button, int32_t dx, int32_t dy) {
+    const uint8_t next = static_cast<uint8_t>((event_head + 1) % EVENT_QUEUE_SIZE);
+    if (next == event_tail) return;   // queue full: drop the newest event
+    Event& ev = event_queue[event_head];
+    ev.type = type;
+    ev.button = button;
+    ev.buttons = g_buttons;
+    ev.reserved = 0;
+    ev.x = g_x;
+    ev.y = g_y;
+    ev.dx = dx;
+    ev.dy = dy;
+    event_head = next;
+}
 
 // Polls the i8042 status port until bit is (want ? set : clear).
 bool wait_flag(uint8_t bit, bool want) {
@@ -132,49 +165,68 @@ void mode_changed() {
     g_dirty = true;
 }
 
-void init() {
-    // Standard i8042 port 2 setup. Must run after keyboard::init() (which
-    // opens port 2); the commands below only touch port 2.
-    // 1. Test both devices on the closed ports (0xFF): the controller
-    //    answers 0xEE (test BA done) followed by the test result byte:
-    //    0x00 both devices work, 0x01 no device on port 2 (no mouse - the
-    //    QEMU default), 0x03 no device on port 1 (cannot happen here, the
-    //    keyboard answer is already verified in keyboard::init()). With no
-    //    mouse we keep the cursor as a pure software cursor and skip only
-    //    the port 2 / IRQ configuration below.
-    bool device = false;
-    if (wait_flag(STATUS_INPUT_FULL, false)) {
-        io::outb(STATUS_PORT, CMD_RESET);
-        device = wait_flag(STATUS_OUTPUT_FULL, true)
-            && io::inb(DATA_PORT) == 0xEE
-            && wait_flag(STATUS_OUTPUT_FULL, true)
-            && io::inb(DATA_PORT) == 0x00;
+bool poll_event(Event* out) {
+    if (!out) return false;
+    uint64_t flags;
+    asm volatile("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
+    bool have = false;
+    if (event_head != event_tail) {
+        *out = event_queue[event_tail];
+        event_tail = static_cast<uint8_t>((event_tail + 1) % EVENT_QUEUE_SIZE);
+        have = true;
     }
-    if (device) {
-        // 2. Open port 2 again: resets the mouse to stream mode / 1:1 /
-        //    3-byte packets and enables its output; the ACK is consumed.
-        if (wait_flag(STATUS_INPUT_FULL, false)) {
-            io::outb(STATUS_PORT, CMD_ENABLE_PORT2);
-            if (wait_flag(STATUS_OUTPUT_FULL, true)) io::inb(DATA_PORT);
-        }
-        // 3. Enable the port 2 IRQ bit in the controller config byte.
-        if (wait_flag(STATUS_INPUT_FULL, false)) {
-            io::outb(STATUS_PORT, 0x20);
-            if (wait_flag(STATUS_OUTPUT_FULL, true)) {
-                uint8_t config = io::inb(DATA_PORT);
-                if (wait_flag(STATUS_INPUT_FULL, false)) {
-                    io::outb(STATUS_PORT, CMD_WRITE_CONFIG);
-                    if (wait_flag(STATUS_INPUT_FULL, false)) {
-                        io::outb(DATA_PORT, config | PORT2_IRQ_ENABLE);
-                        if (wait_flag(STATUS_OUTPUT_FULL, true)) io::inb(DATA_PORT);
-                    }
-                }
+    if (flags & (1ull << 9)) asm volatile("sti" : : : "memory");
+    return have;
+}
+
+// Discards stale controller/device replies (e.g. the ACK left behind by
+// keyboard::init()'s enable-scanning command) so they are not mistaken for
+// the response to a mouse command.
+void drain_output() {
+    for (int i = 0; i < 8 && (io::inb(STATUS_PORT) & STATUS_OUTPUT_FULL) != 0; ++i)
+        io::inb(DATA_PORT);
+}
+
+// Sends one byte to the auxiliary (mouse) device through the i8042 and
+// waits for its ACK (0xFA). Returns false on timeout or a non-ACK reply.
+bool mouse_command(uint8_t command) {
+    drain_output();
+    if (!wait_flag(STATUS_INPUT_FULL, false)) return false;
+    io::outb(STATUS_PORT, CMD_WRITE_PORT2);
+    if (!wait_flag(STATUS_INPUT_FULL, false)) return false;
+    io::outb(DATA_PORT, command);
+    if (!wait_flag(STATUS_OUTPUT_FULL, true)) return false;
+    return io::inb(DATA_PORT) == MOUSE_ACK;
+}
+
+void init() {
+    // Standard i8042 port 2 setup. Runs after keyboard::init(), and only
+    // sets the port 2 bits in the controller config byte so keyboard IRQ1
+    // and translation stay intact. Drain first: the keyboard may have left
+    // a pending ACK in the output buffer.
+    drain_output();
+    if (wait_flag(STATUS_INPUT_FULL, false)) io::outb(STATUS_PORT, CMD_ENABLE_PORT2);
+
+    if (wait_flag(STATUS_INPUT_FULL, false)) {
+        io::outb(STATUS_PORT, CMD_READ_CONFIG);
+        if (wait_flag(STATUS_OUTPUT_FULL, true)) {
+            uint8_t config = io::inb(DATA_PORT);
+            config |= CONFIG_PORT2_IRQ;
+            config &= static_cast<uint8_t>(~CONFIG_PORT2_CLOCK_DISABLED);
+            if (wait_flag(STATUS_INPUT_FULL, false)) {
+                io::outb(STATUS_PORT, CMD_WRITE_CONFIG);
+                if (wait_flag(STATUS_INPUT_FULL, false)) io::outb(DATA_PORT, config);
             }
         }
     }
-    // Discard any stale bytes emitted by the self-test.
-    for (int i = 0; i < 3 && (io::inb(STATUS_PORT) & STATUS_OUTPUT_FULL) != 0; ++i)
-        io::inb(DATA_PORT);
+
+    // Reset to defaults (stream mode, 1:1, 3-byte packets) and enable
+    // data reporting so IRQ 12 delivers movement/button packets.
+    mouse_command(MOUSE_SET_DEFAULTS);
+    mouse_command(MOUSE_ENABLE_REPORTING);
+
+    // Discard any stale bytes left in the output buffer.
+    drain_output();
 
     g_x = 160;  // default pointer position (inside the safe fb area)
     g_y = 200;
@@ -182,6 +234,9 @@ void init() {
     g_ready = true;
     g_visible = true;
     g_dirty = true;
+    event_head = 0;
+    event_tail = 0;
+    packet_index = 0;
 }
 
 void tick() {
@@ -193,25 +248,54 @@ void tick() {
     g_dirty = false;
 }
 
-void handle_irq() {
-    if ((io::inb(STATUS_PORT) & STATUS_OUTPUT_FULL) == 0) return;
-    const uint8_t b1 = io::inb(DATA_PORT);
-    // Movement packets always arrive as a full 3 bytes per interrupt; if a
-    // partial packet ever shows up (should not happen) drop it.
-    if ((io::inb(STATUS_PORT) & STATUS_OUTPUT_FULL) == 0) return;
-    const uint8_t b2 = io::inb(DATA_PORT);
-    if ((io::inb(STATUS_PORT) & STATUS_OUTPUT_FULL) == 0) return;
-    const uint8_t b3 = io::inb(DATA_PORT);
-
+void handle_packet(uint8_t b1, uint8_t b2, uint8_t b3) {
+    const uint8_t previous_buttons = g_buttons;
     g_buttons = static_cast<uint8_t>(b1 & 0x07);
-    if ((b1 & 0x08) != 0) return;   // Y overflow flag: packet unreliable
 
-    // The port 2 open command guarantees stream mode: signed 1:1 deltas.
-    if (b2 != 0 || b3 != 0) g_moved = true;
-    g_x += static_cast<int8_t>(b2);
-    g_y += static_cast<int8_t>(b3);
-    clamp_position();
+    // Bits 7 (Y overflow) and 6 (X overflow): the delta is unreliable, but
+    // the button bits are still valid, so only the movement part is dropped.
+    if ((b1 & 0xC0) == 0) {
+        // 9-bit signed deltas: byte 1 carries the sign bits (bit 4 = X,
+        // bit 5 = Y), bytes 2/3 carry the low 8 bits.
+        const int32_t dx = (b1 & 0x10) ? static_cast<int32_t>(b2) - 256 : static_cast<int32_t>(b2);
+        const int32_t dy = (b1 & 0x20) ? static_cast<int32_t>(b3) - 256 : static_cast<int32_t>(b3);
+        if (dx != 0 || dy != 0) {
+            g_moved = true;
+            g_x += dx;
+            g_y += dy;
+            clamp_position();
+            enqueue_event(EVENT_MOVE, 0, dx, dy);
+        }
+    }
+
+    const uint8_t changed = static_cast<uint8_t>(previous_buttons ^ g_buttons);
+    for (uint8_t bit = BUTTON_LEFT; bit <= BUTTON_MIDDLE; bit = static_cast<uint8_t>(bit << 1)) {
+        if (changed & bit) {
+            enqueue_event((g_buttons & bit) ? EVENT_BUTTON_DOWN : EVENT_BUTTON_UP, bit, 0, 0);
+        }
+    }
     g_dirty = true;
+}
+
+void handle_irq() {
+    // Drain up to one full packet from the controller; QEMU may present
+    // either a whole packet at once or one byte per interrupt.
+    for (int i = 0; i < 3; ++i) {
+        if ((io::inb(STATUS_PORT) & STATUS_OUTPUT_FULL) == 0) break;
+        const uint8_t byte = io::inb(DATA_PORT);
+        if (packet_index == 0) {
+            // First packet byte always has bit 3 set; resync if not.
+            if ((byte & 0x08) == 0) continue;
+            packet[0] = byte;
+            packet_index = 1;
+        } else {
+            packet[packet_index++] = byte;
+            if (packet_index == 3) {
+                packet_index = 0;
+                handle_packet(packet[0], packet[1], packet[2]);
+            }
+        }
+    }
 }
 
 }  // namespace mouse

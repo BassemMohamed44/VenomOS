@@ -37,7 +37,8 @@ repaint, ring 3 `mouse_get`/`mouse_cursor` syscalls), Phase O
 0–63 unlocked, safe VGA text fallback), Phase P (Stage 14.2 framebuffer
 improvements: 3 MiB off-screen back buffer, `present`/`present_rect`
 partial flushes, `draw_line`/`draw_rect` primitives, direct-write
-fallback),
+fallback), Phase Q (Stage 14.3 mouse events: 64-entry IRQ event queue
+and `mouse_poll` syscall, standard i8042 port-2 initialization),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1405,6 +1406,60 @@ ring 3 through two syscalls.
 - Kernel size: `kernel_raw.bin` is 118,968 bytes (limit 122,880; +4,096
   bytes over Stage 14.1). Existing `fb_graphics_test.py` still passes
   for both the DISPI switch and the `-vga cirrus` fallback.
+
+## Phase Q — Mouse events (Stage 14.3)
+
+- `kernel/mouse.hpp`: adds the fixed 20-byte `mouse::Event` ABI record
+  (`uint8_t type, button, buttons, reserved` then `int32_t x, y, dx, dy`,
+  checked with `static_assert`) and the event type constants
+  `EVENT_MOVE = 1`, `EVENT_BUTTON_DOWN = 2`, `EVENT_BUTTON_UP = 3`, plus
+  `poll_event(Event*)`.
+- `kernel/mouse.cpp`: adds a 64-entry ring buffer (`event_queue`) filled
+  only by IRQ 12 (`enqueue_event`, drops the newest event when full).
+  `handle_irq()` now assembles the 3-byte PS/2 packet across interrupts
+  (QEMU raises IRQ 12 once per byte; the first byte is resynchronized on
+  its always-1 bit 3), checks both overflow bits (0x40/0x80) and decodes
+  the 9-bit signed deltas from the sign bits in byte 1. Each packet
+  appends an `EVENT_MOVE` with its deltas and new clamped position; every
+  button bit that changed appends an `EVENT_BUTTON_DOWN`/
+  `EVENT_BUTTON_UP` with the `BUTTON_*` bit, the live post-event mask and
+  zero deltas. `poll_event()` dequeues the oldest record inside a brief
+  CLI/STI critical section (restoring IF only if it was set).
+- `kernel/interrupts.cpp` PIC masks: `remap_pic()` previously wrote
+  `0xFC`/`0xFD`, which masked the master IRQ2 cascade and only unmasked
+  slave IRQ9 - IRQ12 never reached the CPU, so mouse bytes were being
+  consumed by the keyboard poll path as scancodes. It now writes `0xF8`
+  (IRQ0, IRQ1 and IRQ2 cascade) to the master and `0xEF` (IRQ12 only)
+  to the slave.
+- `mouse::init()` now uses the standard i8042 port 2 sequence instead of
+  the earlier `0xFF`/`0xA9` diagnostics: enable port 2 (`0xA8`), read
+  the controller config (`0x20`), set bit 1 (port 2 IRQ) and clear bit 5
+  (port 2 clock disable), write it back (`0x60`), then send mouse
+  `0xF6` (set defaults: stream mode, 1:1, 3-byte packets) and `0xF4`
+  (enable reporting) through `0xD4` and wait for each `0xFA` ACK. Stale
+  bytes are drained before config reads and mouse commands so the ACK
+  left by `keyboard::init()`'s enable-scanning command is not mistaken
+  for the controller config byte (which previously disabled keyboard
+  IRQ1).
+- `kernel/interrupts.cpp`: adds `SYS_MOUSE_POLL = 34`: `(user Event*
+  out)` -> `1` when an event was copied, `0` when the queue is empty,
+  `-1` when the mouse is not ready or `usercopy` rejects the 20-byte
+  destination. `SYS_MOUSE_GET` (32) and `SYS_MOUSE_CURSOR` (33) are
+  unchanged.
+- `tests/ring3_mouse_event_test.py`: injects a ring 3 program into
+  `hello.elf` that checks `mouse_poll` rejects NULL and an unmapped
+  pointer with `-1`, then polls until QEMU HMP `mouse_move 20 10`,
+  `mouse_button 1` and `mouse_button 0` arrive: it verifies the
+  `EVENT_MOVE` has a non-zero delta and that `mouse_get` agrees the
+  cursor moved, then checks the left-button down (`buttons` bit set) and
+  up (bit clear) events, prints `EPASS` and continues into the demo.
+  The host waits for the shell's `Loading hello.elf` line and `EPASS`
+  rather than the program's `EPROG` banner because shell and process
+  console writes may interleave on the VGA text console; mouse events
+  are safe to send before the process polls because the kernel queue
+  buffers them.
+- Kernel size: `kernel_raw.bin` is 118,968 bytes (limit 122,880; same
+  raw size as Stage 14.2).
 
 ## Folder structure
 ```

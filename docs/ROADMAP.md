@@ -37,13 +37,14 @@ The status below reflects the code in the repository. Architecture details are i
 - **Mouse (Stage 13)**: PS/2 mouse on IRQ 12 (`kernel/mouse.cpp`): stream-mode deltas from the i8042 port 2, absolute cursor position clamped to the safe framebuffer area, and a small white triangle cursor painted by the timer ISR (remembered-background restore so it can move without artifacts); ring 3 syscalls `mouse_get`/`mouse_cursor` (32–33) with user pointer validation; test `tests/ring3_mouse_test.py`
 - **Graphics mode (Stage 14.1)**: `gfx` shell command switches the display from VGA text to VBE 1024×768×32 graphics via the Bochs/QEMU VBE DISPI ports (`0x1CE`/`0x1CF`), lifting the rows 0–63 VGA text/font reservation (`fb::safe_first_row()`) and drawing a full-screen welcome screen; if DISPI is unavailable the display stays in VGA text mode with a fallback message. `tests/fb_graphics_test.py` verifies the switch (`screendump` changes from 720×400 to 1024×768 plus pixel checks) and the fallback path (`-vga cirrus`)
 - **Framebuffer improvements (Stage 14.2)**: 3 MiB off-screen back buffer allocated from PMM frames and mapped into a kernel-only high-half window; drawing renders off-screen and reaches the display only via `fb::present()`/`present_rect()` (partial rect flushes for drawing syscalls and the 6×6 mouse cursor), with automatic direct-hardware fallback on allocation failure; new Bresenham `draw_line` and outline `draw_rect` primitives; `fbtest` shell command runs the staging self-test and draws a line/rect demo; `tests/fb_doublebuffer_test.py` validates the staging invariant and exact pixels via `pmemsave`
+- **Mouse events (Stage 14.3)**: PS/2 IRQ 12 enqueues `EVENT_MOVE` / `EVENT_BUTTON_DOWN` / `EVENT_BUTTON_UP` into a 64-entry ring buffer; `handle_irq()` assembles 3-byte packets across interrupts and decodes 9-bit deltas; new `mouse_poll` syscall (34) dequeues a 20-byte `mouse::Event` (validated user pointer, returns 1/0/-1); standard i8042 port-2 initialization sequence (config IRQ bit + mouse `0xF6`/`0xF4` with ACK, stale-byte drain); PIC masks fixed (`0xF8`/`0xEF`) so master IRQ2 cascade and IRQ12 actually reach the CPU; old `mouse_get`/`mouse_cursor` kept; `tests/ring3_mouse_event_test.py` drives QEMU HMP `mouse_move`/`mouse_button` and checks the syscall end to end
 - Interactive shell, including `ps`, `wait`, `sleep`, `run`, `meminfo`, `memtest`
 - Snake game (bonus)
 - Boot-time self-tests (paging, usercopy, task lifecycle, synchronization primitives, ring 3, ELF loader, filesystem)
 
 ## In Progress
 
-- **Stage 14 — Window server**: 14.1 Graphics Mode and 14.2 Framebuffer improvements complete; 14.3 Mouse events, 14.4 Window management and 14.5 Window compositor pending.
+- **Stage 14 — Window server**: 14.1 Graphics Mode, 14.2 Framebuffer improvements and 14.3 Mouse events complete; 14.4 Window management and 14.5 Window compositor pending.
 
 ## Planned
 

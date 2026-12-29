@@ -1,0 +1,71 @@
+name: Build VenomOS
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm make python3 wget xz-utils \
+            build-essential libgmp-dev libmpfr-dev libmpc-dev
+
+      - name: Cache x86_64-elf cross-compiler
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/x86_64-elf-cross
+          key: x86_64-elf-gcc-15.2.0-binutils-2.45
+
+      - name: Build x86_64-elf cross-compiler
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          export PREFIX="$HOME/x86_64-elf-cross"
+          export TARGET=x86_64-elf
+          BINUTILS=2.45
+          GCC=15.2.0
+
+          mkdir -p "$HOME/src"
+          cd "$HOME/src"
+          wget -q "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS.tar.xz"
+          wget -q "https://ftp.gnu.org/gnu/gcc/gcc-$GCC/gcc-$GCC.tar.xz"
+          tar xf "binutils-$BINUTILS.tar.xz"
+          tar xf "gcc-$GCC.tar.xz"
+          (cd "gcc-$GCC" && ./contrib/download_prerequisites)
+
+          mkdir build-binutils
+          cd build-binutils
+          "../binutils-$BINUTILS/configure" --target="$TARGET" --prefix="$PREFIX" \
+            --with-sysroot --disable-nls --disable-werror
+          make -j"$(nproc)"
+          make install
+
+          mkdir ../build-gcc
+          cd ../build-gcc
+          "../gcc-$GCC/configure" --target="$TARGET" --prefix="$PREFIX" \
+            --disable-nls --enable-languages=c,c++ --without-headers
+          make -j"$(nproc)" all-gcc
+          make -j"$(nproc)" all-target-libgcc
+          make install-gcc install-target-libgcc
+
+      - name: Verify cross-compiler
+        run: |
+          echo "$HOME/x86_64-elf-cross/bin" >> "$GITHUB_PATH"
+          "$HOME/x86_64-elf-cross/bin/x86_64-elf-g++" --version
+
+      - name: Build kernel and disk image
+        run: make
+
+      - name: Check repository hygiene
+        run: make check-clean
+
+      - name: Run FAT32 host tests
+        run: make test-fat32

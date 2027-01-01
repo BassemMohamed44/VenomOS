@@ -44,6 +44,8 @@ create/move/close/active/info syscalls 35–40), Phase S (Stage 14.5 window
 compositor: desktop/window redraw with borders, title bars and active-window
 Z-order in graphics mode), Phase T (Stage 15 GUI toolkit: 16-widget pool,
 labels and buttons, widget syscalls 41–43, `gui_poll` click event loop),
+Phase U (Stage 16 first GUI app: static PIE `gui.elf` staged in VenomFS with
+a window, live counter label, buttons and a `gui_poll` event loop),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1567,6 +1569,39 @@ ring 3 through two syscalls.
 - Kernel size: `kernel_raw.bin` is 118,968 bytes (limit 122,880), unchanged
   from Stage 14.5 after the `-Os` adjustments.
 
+## Phase U — First GUI app (Stage 16)
+
+- `kernel/gui_app.asm`: hand-written ring 3 program linked as a stripped
+  static PIE (`build/gui.elf`, 1,792 bytes, linked with `-pie -static
+  --no-dynamic-linker -z noexecstack -s`, no relocations) and embedded into
+  the kernel with `kernel/gui_app_blob.asm`. The kernel seeds it into
+  VenomFS as `gui.elf` on every boot. All mutable state lives on the user
+  stack (no `.data`/`.bss`), keeping the blob within the kernel `.rodata`
+  page and the 240-sector budget.
+- The app creates a window at (100,100) size 400×220 through syscall 35,
+  builds widget specs on the stack from `.rodata` templates (patching the
+  created window id) and calls `widget_create` (41) for two labels
+  (`Stage 16 GUI`, `Clicks: 0`) and two buttons (`Click me`, `Quit`). The
+  window placement puts the increment button under the default pointer
+  position (160,200).
+- Event loop: calls `gui_poll` (44), sleeps one tick when idle, ignores
+  non-click events and routes click events by widget id. Clicking
+  `Click me` increments a stack counter (0–99), formats it into a 24-byte
+  stack string buffer ("Clicks: N") and calls `widget_set_text` (42), which
+  recomposes live. Clicking `Quit` calls `win_close` (37) and exits with
+  code 0; creation failures close any created window and exit with code 1.
+- `Makefile` builds `build/gui.elf` and `build/gui_app_blob.o`; the blob
+  object is linked into the kernel image. `kernel/kernel.cpp` writes
+  `gui.elf` into VenomFS next to `hello.elf` and `hellopie.elf`.
+- `tests/gui_app_test.py`: boots QEMU with the normal build, runs
+  `run gui.elf` then `gfx`, verifies the window/labels/buttons via
+  framebuffer pixels, clicks `Click me` twice (pressed color while held,
+  released color and changed label rows after each click), moves the pointer
+  to `Quit`, checks its pressed state, and verifies the window closes to the
+  desktop background after release.
+- Kernel size: `kernel_raw.bin` is still 118,968 bytes (limit 122,880);
+  `.rodata` ends 224 bytes before the page-aligned `.data` boundary.
+
 ## Folder structure
 ```
 VenomOS/
@@ -1576,6 +1611,7 @@ VenomOS/
 ├── kernel/
 │   ├── kernel_entry.asm, kernel.cpp/.hpp, vga.cpp/.hpp,
 │   │   interrupts.asm/.cpp/.hpp, keyboard.cpp/.hpp, shell.cpp/.hpp,
+│   │   mouse.cpp/.hpp, window.cpp/.hpp, widget.cpp/.hpp,
 │   │   snake.cpp/.hpp, pmm.cpp/.hpp, paging.cpp/.hpp, heap.cpp/.hpp,
 │   │   ring3.cpp/.hpp, usercopy.cpp/.hpp, user_program.asm,
 │   │   user_program_blob.asm, stack_overflow_program.asm,
@@ -1585,7 +1621,8 @@ VenomOS/
 │   │   ata.cpp/.hpp, fs.cpp/.hpp,
 │   │   process.cpp/.hpp, elf.cpp/.hpp, demo_elf.asm,
 │   │   demo_piething.asm, demo_hello_blob.asm,
-│   │   demo_pie_hello_blob.asm, user_link.ld, linker.ld
+│   │   demo_pie_hello_blob.asm, gui_app.asm, gui_app_blob.asm,
+│   │   user_link.ld, linker.ld
 ├── tools/        (host-side: mkvenomfs.py, mkvenomfs_test.py,
 │   │   mkfat32.py, fatroot/)
 ├── tests/        (QEMU end-to-end and host-side test scripts)

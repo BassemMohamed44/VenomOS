@@ -41,19 +41,20 @@ The status below reflects the code in the repository. Architecture details are i
 - **Window management (Stage 14.4)**: `kernel/window.*` keeps a fixed pool of 8 windows (ids 1–8, BSS) with x/y/w/h and one active id; new syscalls `win_create` (35), `win_move` (36), `win_close` (37), `win_active` (38), `win_get_active` (39) and `win_info` (40); geometry validation, position clamping to the 1024×768 screen, automatic activation of new windows, highest-remaining-id fallback when the active window closes, validated 24-byte `window::Info` copy via `usercopy`; `tests/ring3_window_test.py` exercises all six syscalls end to end
 - **Window compositor (Stage 14.5)**: `window::compose()` renders the desktop and all windows in VBE graphics mode; inactive windows in ascending id order, active window last (focus = Z-order top); 1px borders, 16px title bars (`Window N`), distinct active/inactive colors; recomposition on `create`/`move`/`close`/`active` and on the `gfx` command; mouse cursor rescheduled after present; `tests/window_compositor_test.py` checks initial scene and live recomposition via framebuffer pixels
 - **GUI toolkit (Stage 15)**: `kernel/widget.*` adds a fixed 16-widget pool (ids 1–16) attached to windows in client-relative coordinates; label and button creation/update/close through syscalls 41–43 (`widget_create` with a 48-byte `widget::Spec`, `widget_set_text`, `widget_close`), compositor-integrated drawing and live recomposition; syscall 44 (`gui_poll`) drains `mouse::poll_event()`, resolves the topmost window (active first), tracks button pressed state and returns 20-byte click events (`widget::Event`) when the same widget is under the pointer at release; window/widget close clears pending press state; `tests/ring3_widget_test.py` covers creation/validation/rendering/live updates and `tests/ring3_gui_event_test.py` covers overlapping-window click targeting and pressed/unpressed feedback
+- **First GUI app (Stage 16)**: `kernel/gui_app.asm` is built into a stripped static PIE (`build/gui.elf`, no relocations) and embedded via `kernel/gui_app_blob.asm`; the kernel seeds it into VenomFS as `gui.elf` at boot. The app creates a 400×220 window with two labels and `Click me`/`Quit` buttons, loops on `gui_poll` (44), increments a stack-based counter (0–99) and updates the label live through `widget_set_text` (42), and closes the window plus exits on `Quit`; it uses only stack state (no `.data`/`.bss`) so the embedded ELF fits the kernel budget. `tests/gui_app_test.py` boots QEMU, runs `run gui.elf` then `gfx`, checks rendering, clicks `Click me` twice verifying pressed feedback and live label changes via framebuffer pixels, and clicks `Quit` verifying the window closes
 - Interactive shell, including `ps`, `wait`, `sleep`, `run`, `meminfo`, `memtest`
 - Snake game (bonus)
 - Boot-time self-tests (paging, usercopy, task lifecycle, synchronization primitives, ring 3, ELF loader, filesystem)
 
 ## In Progress
 
-- None; the next planned stage is **Stage 16 — First GUI app**.
+- None; the Stage 15–16 graphics roadmap is complete. Near-term candidates are dynamic linking support and VenomFS growth/directories.
 
 ## Planned
 
 **Graphics and input**
 
-- **Stage 16 — First GUI app**: a small in-GUI program proving the whole stack end to end (windows, widgets, click events and live redraw).
+- Further GUI toolkit/app work is not currently scheduled beyond Stage 16 (keyboard focus, per-window client buffers, more widget types).
 
 **Processes and syscalls**
 

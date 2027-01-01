@@ -81,6 +81,7 @@ Everything boots directly from BIOS.
 - Window management (Stage 14.4): fixed pool of 8 windows (`kernel/window.cpp`, ids 1–8) exposed through `win_create`, `win_move`, `win_close`, `win_active`, `win_get_active` and `win_info` (syscalls 35–40); geometry is validated, positions are clamped to the screen, new windows become active and closing the active window falls back to the highest remaining id
 - Window compositor (Stage 14.5): `window::compose()` redraws the desktop and all windows into the framebuffer back buffer and presents it in graphics mode; inactive windows are drawn in ascending id order and the active window last (focus is the top of the Z-order), each with a 1px border, a 16px title bar labelled `Window N`, and separate active/inactive colors; window syscalls and the `gfx` switch trigger recomposition, while window metadata still works without drawing in VGA text mode
 - GUI toolkit (Stage 15): fixed pool of 16 widgets (`kernel/widget.cpp`, ids 1–16) attached to windows in client-relative coordinates and drawn as part of `window::compose()`, exposing label and button types with caption updates through `widget_create`, `widget_set_text` and `widget_close` (syscalls 41–43); `gui_poll` (44) drains mouse events, tracks focus/pressed state across overlapping windows and returns click events with pressed/unpressed button feedback
+- First GUI app (Stage 16): `gui.elf` (`kernel/gui_app.asm`, a stripped static PIE seeded into VenomFS at boot) creates a window with two labels and two buttons and runs a `gui_poll` event loop; clicking "Click me" increments a live counter label and clicking "Quit" closes the window and exits, proving the window/widget/event stack end to end
 - Physical Memory Manager (bitmap frame allocator driven by the `E820` map)
 - Paging: 4 KiB mappings, page protection, per-process address spaces
 - Kernel heap (`kmalloc` / `kfree`) with block splitting, merging, and double-free / corruption detection
@@ -169,9 +170,9 @@ VenomOS
 │   ├── ring3.*, usercopy.*            User mode, TSS, safe user-memory access
 │   ├── ata.*, fs.*                    Disk driver and VenomFS
 │   ├── elf.*, process.*               ELF64 validation and process loading
-│   ├── shell.*, snake.*               Shell and Snake game
-│   └── user_program*.asm, demo_elf.asm, demo_piething.asm,
-│       demo_hello_blob.asm, stack_overflow_program*.asm   Ring 3 demo programs
+│   ├── shell.*, snake.*, window.*, widget.*   Shell, Snake, window manager and GUI toolkit
+│   └── user_program*.asm, demo_elf.asm, demo_piething.asm, gui_app.asm,
+│       demo_hello_blob.asm, gui_app_blob.asm, stack_overflow_program*.asm   Ring 3 demo/GUI programs
 │
 ├── tools/                  Host-side tools: mkvenomfs.py (+ test),
 │                           mkfat32.py, fatroot/ (FAT32 seed files)
@@ -289,7 +290,7 @@ The second part of the disk is a standard FAT32 volume, so files can be prepared
 
 # Adding your own programs to the disk image
 
-`hello.elf` and `hellopie.elf` are seeded into VenomFS by the kernel at every boot, but you can also stage your own programs (or any plain files) onto the built image from the host, with no kernel change or rebuild:
+`hello.elf`, `hellopie.elf` and `gui.elf` are seeded into VenomFS by the kernel at every boot, but you can also stage your own programs (or any plain files) onto the built image from the host, with no kernel change or rebuild:
 
 ```bash
 make                                            # build build/venomos.img
@@ -370,7 +371,7 @@ make run-headless   # no display, serial console on stdio
 make clean          # remove build/ (this also discards the disk image and every file in VenomFS)
 ```
 
-The image is booted as an IDE hard disk. On the first boot of a fresh image the kernel formats VenomFS automatically. Files then persist across reboots for as long as you keep the same image. `hello.elf` (static `ET_EXEC`) and `hellopie.elf` (static PIE) are both rewritten into VenomFS on every boot; try `run hello.elf`, `run hello.elf one two`, or `run hellopie.elf`. Other files staged with `tools/mkvenomfs.py` (see [Adding your own programs](#adding-your-own-programs-to-the-disk-image)) stay put across rebuilds and reboots.
+The image is booted as an IDE hard disk. On the first boot of a fresh image the kernel formats VenomFS automatically. Files then persist across reboots for as long as you keep the same image. `hello.elf` (static `ET_EXEC`), `hellopie.elf` (static PIE) and `gui.elf` (the Stage 16 GUI app) are all rewritten into VenomFS on every boot; try `run hello.elf`, `run hello.elf one two`, `run hellopie.elf`, or `run gui.elf` followed by `gfx` to launch the GUI app. Other files staged with `tools/mkvenomfs.py` (see [Adding your own programs](#adding-your-own-programs-to-the-disk-image)) stay put across rebuilds and reboots.
 
 ---
 
@@ -414,6 +415,7 @@ The image is booted as an IDE hard disk. On the first boot of a fresh image the 
 | Window management (Stage 14.4: 8-window pool, `win_*` syscalls 35–40, screen clamping, active-window tracking) | Complete |
 | Window compositor (Stage 14.5: desktop/window redraw, focus Z-order, borders and title bars, live recomposition) | Complete |
 | GUI toolkit (Stage 15: 16-widget pool, labels/buttons, `widget_*` + `gui_poll` syscalls 41–44, click event loop) | Complete |
+| First GUI app (Stage 16: `gui.elf` window with labels/buttons, live counter, Quit, end-to-end test) | Complete |
 | Snake game | Complete (bonus) |
 
 Several items that earlier revisions of this README listed as "Planned" (Physical Memory Manager, Heap Allocator, Virtual Memory Manager, ATA Driver, Process Scheduler, Multitasking, User Mode, ELF Loader, System Calls) are implemented now. VenomFS is a custom filesystem, not FAT.
@@ -449,7 +451,7 @@ These describe the code as it is today.
 
 **Hardware**
 
-- 8259 PIC only (no APIC), PS/2 keyboard and mouse only. The PS/2 mouse IRQ enqueues move/button events into a 64-entry kernel ring buffer drained by `mouse_poll`; new events are dropped when the queue is full, and keyboard events are not queued yet. The display boots into VGA text mode: the 1024×768×32 linear framebuffer is probed, mapped and drawable from kernel and ring 3, with framebuffer rows 0–63 (the first 256 KiB of legacy VGA text/font VRAM) reserved while in text mode. Drawing goes through a 3 MiB off-screen back buffer (`present`/`present_rect` flush to the display; if its allocation fails drawing falls back to direct hardware writes). The `gfx` command switches the display to VBE graphics via the VBE DISPI ports (`0x1CE`/`0x1CF`) and unlocks rows 0–63; if DISPI is unavailable it stays in VGA text mode. The switch is one-way for now: while in graphics mode the VGA text console is hidden and shell output is paused (the GUI/window stages render to the framebuffer). Stage 14.4 tracks up to 8 window rectangles and the active window, and the Stage 14.5 compositor draws them in graphics mode with the active window on top of the Z-order (title bars, borders and active/inactive colors; no per-window client content buffer yet). Stage 15 adds a 16-widget toolkit (labels and buttons) drawn by the compositor in client-relative coordinates, with `gui_poll` delivering left-button clicks to the owning window and button pressed feedback; there is no keyboard-focused widget yet. No USB or networking yet.
+- 8259 PIC only (no APIC), PS/2 keyboard and mouse only. The PS/2 mouse IRQ enqueues move/button events into a 64-entry kernel ring buffer drained by `mouse_poll`; new events are dropped when the queue is full, and keyboard events are not queued yet. The display boots into VGA text mode: the 1024×768×32 linear framebuffer is probed, mapped and drawable from kernel and ring 3, with framebuffer rows 0–63 (the first 256 KiB of legacy VGA text/font VRAM) reserved while in text mode. Drawing goes through a 3 MiB off-screen back buffer (`present`/`present_rect` flush to the display; if its allocation fails drawing falls back to direct hardware writes). The `gfx` command switches the display to VBE graphics via the VBE DISPI ports (`0x1CE`/`0x1CF`) and unlocks rows 0–63; if DISPI is unavailable it stays in VGA text mode. The switch is one-way for now: while in graphics mode the VGA text console is hidden and shell output is paused (the GUI/window stages render to the framebuffer). Stage 14.4 tracks up to 8 window rectangles and the active window, and the Stage 14.5 compositor draws them in graphics mode with the active window on top of the Z-order (title bars, borders and active/inactive colors; no per-window client content buffer yet). Stage 15 adds a 16-widget toolkit (labels and buttons) drawn by the compositor in client-relative coordinates, with `gui_poll` delivering left-button clicks to the owning window and button pressed feedback; there is no keyboard-focused widget yet. Stage 16 adds the first GUI app (`gui.elf`, seeded into VenomFS at boot) demonstrating a window, live counter label and buttons end to end (`run gui.elf`, then `gfx`). No USB or networking yet.
 
 **Build and tooling**
 

@@ -20,6 +20,8 @@
 
 extern "C" uint8_t demo_hello_start[];
 extern "C" uint8_t demo_hello_end[];
+extern "C" uint8_t gui_app_start[];
+extern "C" uint8_t gui_app_end[];
 extern "C" uint8_t demo_pie_hello_start[];
 extern "C" uint8_t demo_pie_hello_end[];
 
@@ -203,6 +205,12 @@ extern "C" void kernel_main()
         size_t demo_pie_hello_size = static_cast<size_t>(demo_pie_hello_end - demo_pie_hello_start);
         if (fs_ok) {
             fs::write("hellopie.elf", demo_pie_hello_start, demo_pie_hello_size);
+        }
+
+        // Stage 16: first GUI app (window + widgets + click event loop).
+        size_t gui_app_size = static_cast<size_t>(gui_app_end - gui_app_start);
+        if (fs_ok) {
+            fs::write("gui.elf", gui_app_start, gui_app_size);
         }
 
         vga::print("ELF loader self-test: ");

@@ -48,6 +48,7 @@ KERNEL_OBJS := \
 	$(BUILD_DIR)/process.o \
 	$(BUILD_DIR)/demo_hello_blob.o \
 	$(BUILD_DIR)/demo_pie_hello_blob.o \
+	$(BUILD_DIR)/gui_app_blob.o \
 	$(BUILD_DIR)/task.o \
 	$(BUILD_DIR)/sync.o \
 	$(BUILD_DIR)/fd.o \
@@ -209,6 +210,17 @@ $(BUILD_DIR)/demo_hello_pie.elf: $(BUILD_DIR)/demo_elf_obj.o | $(BUILD_DIR)
 
 $(BUILD_DIR)/demo_pie_hello_blob.o: $(KERNEL_DIR)/demo_pie_hello_blob.asm $(BUILD_DIR)/demo_hello_pie.elf | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/demo_pie_hello_blob.asm -o $(BUILD_DIR)/demo_pie_hello_blob.o
+
+# Stage 16: the first GUI app. A static PIE (no relocations) staged into
+# VenomFS at boot and run with `run gui.elf` (after `gfx`).
+$(BUILD_DIR)/gui_app_obj.o: $(KERNEL_DIR)/gui_app.asm | $(BUILD_DIR)
+	$(ASM) -f elf64 $(KERNEL_DIR)/gui_app.asm -o $(BUILD_DIR)/gui_app_obj.o
+
+$(BUILD_DIR)/gui.elf: $(BUILD_DIR)/gui_app_obj.o | $(BUILD_DIR)
+	$(LD) -m elf_x86_64 -pie -static --no-dynamic-linker -z noexecstack -s -o $(BUILD_DIR)/gui.elf $(BUILD_DIR)/gui_app_obj.o
+
+$(BUILD_DIR)/gui_app_blob.o: $(KERNEL_DIR)/gui_app_blob.asm $(BUILD_DIR)/gui.elf | $(BUILD_DIR)
+	$(ASM) -f elf64 $(KERNEL_DIR)/gui_app_blob.asm -o $(BUILD_DIR)/gui_app_blob.o
 
 # A second static PIE used by the host-tooling tests: built from
 # demo_piething.asm, which is never embedded in the kernel.

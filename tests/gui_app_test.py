@@ -21,6 +21,7 @@ ACTIVE_TEXT = 0x00FFFFFF
 BUTTON_BG = 0x003A6EA5
 BUTTON_PRESSED = 0x001B3A5C
 BUTTON_BORDER = 0x00D0D7DE
+CURSOR_FG = 0x00FFFFFF
 
 
 def screen(qemu, work):
@@ -234,11 +235,18 @@ def run_case(work):
         if counter_two == counter_one:
             return False, "counter label did not change after second click"
 
-        # Move from (160,200) to the Quit button center (351,207) in two steps.
+        # Move from (160,200) to the Quit button center (351,207) in two steps:
+        # right 191px and down 7px. The cursor's bottom-right glyph pixel at
+        # (356,212) is below the button caption and must turn white only if
+        # the pointer lands at the corrected Y coordinate (not y=193).
         monitor_cmd(qemu, "mouse_move 100 0")
         time.sleep(0.3)
         monitor_cmd(qemu, "mouse_move 91 7")
-        time.sleep(0.3)
+        ok, got = wait_pixel(qemu, tree, phys, pitch, 356, 212,
+                             CURSOR_FG, 15)
+        if not ok:
+            return False, (f"cursor not at Quit center (351,207): pixel(356,212) "
+                           f"= {got!r}, expected {CURSOR_FG:#x}")
         monitor_cmd(qemu, "mouse_button 1")
         ok, got = wait_pixel(qemu, tree, phys, pitch, 300, 189,
                              BUTTON_PRESSED, 15)

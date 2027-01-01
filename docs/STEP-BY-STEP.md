@@ -1602,6 +1602,26 @@ ring 3 through two syscalls.
 - Kernel size: `kernel_raw.bin` is still 118,968 bytes (limit 122,880);
   `.rodata` ends 224 bytes before the page-aligned `.data` boundary.
 
+## Mouse Y-axis fix (Issue #109)
+
+- Root cause: PS/2 mouse packets encode signed Y deltas with positive
+  meaning physical up, while framebuffer/screen Y increases downward.
+  `mouse::handle_packet()` added the raw packet delta to `g_y` and queued
+  the raw delta in `mouse::Event`, inverting vertical movement for the
+  cursor, `mouse_get`, `mouse_poll` and window/widget hit-testing.
+- Fix (`kernel/mouse.cpp`): negate the decoded packet Y delta before adding
+  it to `g_y` and before enqueuing `mouse::Event`; horizontal deltas are
+  unchanged. `mouse.hpp` documents `dy` as screen-space (positive = down).
+- Tests: new `tests/mouse_direction_test.py` drives QEMU HMP `mouse_move` in
+  graphics mode and checks framebuffer cursor pixels for UP/DOWN/LEFT/RIGHT
+  plus all four clamped screen edges and old-position restore.
+  `tests/ring3_mouse_event_test.py` now asserts exact deltas
+  (`mouse_move 20 10` -> `dx=20`, `dy=10`, position `(180,210)`), and
+  `tests/gui_app_test.py` checks the cursor lands at the corrected Y
+  coordinate (351,207) on the Quit button. `ring3_mouse_test.py`,
+  GUI/compositor/framebuffer regressions and `make check-clean` pass;
+  physical-mouse verification remains outstanding, so Issue #109 stays open.
+
 ## Folder structure
 ```
 VenomOS/

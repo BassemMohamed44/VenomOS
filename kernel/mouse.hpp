@@ -19,7 +19,8 @@ constexpr uint8_t EVENT_BUTTON_DOWN = 2;
 constexpr uint8_t EVENT_BUTTON_UP   = 3;
 
 // Fixed 20-byte event layout (syscall ABI): type/button/buttons/reserved
-// bytes followed by four signed 32-bit fields (position and motion delta).
+// bytes followed by four signed 32-bit fields. x/y are screen coordinates;
+// dx/dy are screen-space deltas (dx positive right, dy positive down).
 struct Event {
     uint8_t type;
     uint8_t button;    // BUTTON_* for button events, 0 for EVENT_MOVE

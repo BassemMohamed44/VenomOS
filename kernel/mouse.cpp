@@ -256,9 +256,12 @@ void handle_packet(uint8_t b1, uint8_t b2, uint8_t b3) {
     // the button bits are still valid, so only the movement part is dropped.
     if ((b1 & 0xC0) == 0) {
         // 9-bit signed deltas: byte 1 carries the sign bits (bit 4 = X,
-        // bit 5 = Y), bytes 2/3 carry the low 8 bits.
+        // bit 5 = Y), bytes 2/3 carry the low 8 bits. PS/2 Y is positive
+        // upward, but screen Y grows downward, so negate packet Y for both
+        // the cursor position and the screen-space event delta.
         const int32_t dx = (b1 & 0x10) ? static_cast<int32_t>(b2) - 256 : static_cast<int32_t>(b2);
-        const int32_t dy = (b1 & 0x20) ? static_cast<int32_t>(b3) - 256 : static_cast<int32_t>(b3);
+        const int32_t packet_dy = (b1 & 0x20) ? static_cast<int32_t>(b3) - 256 : static_cast<int32_t>(b3);
+        const int32_t dy = -packet_dy;
         if (dx != 0 || dy != 0) {
             g_moved = true;
             g_x += dx;

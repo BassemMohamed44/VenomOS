@@ -42,7 +42,8 @@ and `mouse_poll` syscall, standard i8042 port-2 initialization),
 Phase R (Stage 14.4 window management: fixed 8-window metadata pool with
 create/move/close/active/info syscalls 35–40), Phase S (Stage 14.5 window
 compositor: desktop/window redraw with borders, title bars and active-window
-Z-order in graphics mode),
+Z-order in graphics mode), Phase T (Stage 15 GUI toolkit: 16-widget pool,
+labels and buttons, widget syscalls 41–43, `gui_poll` click event loop),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1522,6 +1523,49 @@ ring 3 through two syscalls.
   and active title text, and a second run of the program exercises live
   recomposition after `move`, `active` and `close` in graphics mode.
 - Kernel size: `kernel_raw.bin` is still 118,968 bytes (limit 122,880).
+
+## Phase T — GUI toolkit (Stage 15)
+
+- `kernel/widget.hpp` / `kernel/widget.cpp`: fixed BSS pool of 16 widgets
+  (ids 1–16, id 0 = none) attached to windows. A widget stores owner window
+  id, client-relative `x`/`y` (inside the 1px border and below the 16px
+  title bar), type (`1` = label, `2` = button), `w`/`h`, pressed flag and a
+  24-byte NUL-terminated caption. Fixed ABI structs: 48-byte `widget::Spec`
+  for creation and 20-byte `widget::Event` for clicks.
+- Validation: `create()` requires an existing window, a valid type, `x`/`y`
+  non-negative, `w`/`h` at least 8, and the widget rectangle fully inside the
+  window's client area (`window::client_rect()`). Closing a window calls
+  `widget::close_window()` to free its widgets and clear pressed state.
+- Drawing: `window::draw_window()` calls `widget::draw()` at the client
+  origin, so widgets recompose in the same pass as window decorations.
+  Labels draw clipped text using the active/inactive window text color
+  (transparent background); buttons fill `0x003A6EA5` (pressed
+  `0x001B3A5C`), outline `0x00D0D7DE`, and draw a white caption inset 4px.
+  `create`, `set_text`, `close` and mouse-driven state changes call
+  `window::compose()`.
+- New syscalls: `SYS_WIDGET_CREATE` (41), `SYS_WIDGET_SET_TEXT` (42),
+  `SYS_WIDGET_CLOSE` (43) and `SYS_GUI_POLL` (44) in
+  `kernel/interrupts.cpp`; pointer arguments are validated and copied with
+  `usercopy`, captions are truncated to 23 characters and forced
+  NUL-terminated.
+- Event loop (Stage 15.2): `widget::poll()` drains `mouse::poll_event()`.
+  On left-button down it finds the topmost window at the pointer (active
+  window first, otherwise highest id), activates it if needed, marks any
+  button under the pointer pressed and recomposes. On left-button up it
+  clears pressed state, emits a click event only if the same window is still
+  topmost and the same button is under the pointer, and recomposes. Right
+  and middle buttons are ignored.
+- `kernel/shell.cpp` is now compiled with `-Os`, and `window.cpp` /
+  `widget.cpp` use `-Os`, keeping the kernel inside the 122,880-byte budget.
+- Tests: `tests/ring3_widget_test.py` injects a ring 3 program that exercises
+  widget creation, validation rejections, slot reuse, rendering, caption
+  updates and live recomposition after a window move;
+  `tests/ring3_gui_event_test.py` injects overlapping windows with buttons,
+  clicks through QEMU HMP, and checks topmost-window targeting, pressed and
+  released pixels, event fields `(type=1, widget/window id, screen x/y)` and
+  live caption/label updates.
+- Kernel size: `kernel_raw.bin` is 118,968 bytes (limit 122,880), unchanged
+  from Stage 14.5 after the `-Os` adjustments.
 
 ## Folder structure
 ```

@@ -14,6 +14,7 @@
 #include "task.hpp"
 #include "usercopy.hpp"
 #include "vga.hpp"
+#include "widget.hpp"
 #include "window.hpp"
 
 extern "C" void* isr_stub_table[];
@@ -86,6 +87,10 @@ constexpr uint64_t SYS_WIN_CLOSE = 37;    // (id) -> 0, or -1.
 constexpr uint64_t SYS_WIN_ACTIVE = 38;   // (id) -> 0, or -1.
 constexpr uint64_t SYS_WIN_GET_ACTIVE = 39;  // () -> active id, or 0.
 constexpr uint64_t SYS_WIN_INFO = 40;     // (id, user window::Info* out) -> 0, or -1.
+constexpr uint64_t SYS_WIDGET_CREATE = 41;  // (user widget::Spec*) -> id, or -1.
+constexpr uint64_t SYS_WIDGET_SET_TEXT = 42; // (id, user string) -> 0, or -1.
+constexpr uint64_t SYS_WIDGET_CLOSE = 43;   // (id) -> 0, or -1.
+constexpr uint64_t SYS_GUI_POLL = 44;       // (user widget::Event* out) -> 1 event, 0 none, or -1.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -765,6 +770,72 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                 break;
             }
             frame->rax = 0;
+            break;
+        }
+        case SYS_WIDGET_CREATE: {
+            const uintptr_t spec_ptr = static_cast<uintptr_t>(frame->rdi);
+            if (!usercopy::validate_user_range(spec_ptr, sizeof(widget::Spec), false)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            widget::Spec spec = {};
+            if (!usercopy::copy_from_user(&spec,
+                    reinterpret_cast<const void*>(spec_ptr), sizeof(spec))) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            spec.text[widget::TEXT_MAX - 1] = '\0';
+            const int32_t id = widget::create(spec.window_id, spec.x, spec.y,
+                spec.type, spec.w, spec.h, spec.text);
+            frame->rax = id > 0 ? static_cast<uint64_t>(id) : SYS_ERROR;
+            break;
+        }
+        case SYS_WIDGET_SET_TEXT: {
+            const uintptr_t str_ptr = static_cast<uintptr_t>(frame->rsi);
+            char text[widget::TEXT_MAX];
+            bool terminated = false;
+            for (size_t i = 0; i < sizeof(text); ++i) {
+                char c;
+                if (!usercopy::copy_from_user(&c,
+                        reinterpret_cast<const void*>(str_ptr + i), 1)) break;
+                text[i] = c;
+                if (c == '\0') {
+                    terminated = true;
+                    break;
+                }
+            }
+            if (!terminated) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            frame->rax = widget::set_text(static_cast<int32_t>(frame->rdi), text)
+                             ? 0
+                             : SYS_ERROR;
+            break;
+        }
+        case SYS_WIDGET_CLOSE: {
+            frame->rax = widget::close(static_cast<int32_t>(frame->rdi))
+                             ? 0
+                             : SYS_ERROR;
+            break;
+        }
+        case SYS_GUI_POLL: {
+            const uintptr_t out_ptr = static_cast<uintptr_t>(frame->rdi);
+            if (!usercopy::validate_user_range(out_ptr, sizeof(widget::Event), true)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            widget::Event event = {};
+            if (!widget::poll(&event)) {
+                frame->rax = 0;
+                break;
+            }
+            if (!usercopy::copy_to_user(reinterpret_cast<void*>(out_ptr),
+                    &event, sizeof(event))) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            frame->rax = 1;
             break;
         }
         default:

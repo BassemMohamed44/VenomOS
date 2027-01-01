@@ -31,6 +31,10 @@ bool set_active(int32_t id);
 int32_t active();  // 0 when no window exists
 bool info(int32_t id, Info* out);
 
+// Stage 15: client-area rectangle (inside border, below title bar). Returns
+// false for an unknown window or a window too small to have a client area.
+bool client_rect(int32_t id, int32_t* x, int32_t* y, uint32_t* w, uint32_t* h);
+
 // Stage 14.5 compositor: redraw the desktop and all windows into the
 // framebuffer back buffer, then present it. No-op outside graphics mode.
 // Inactive windows are drawn in ascending id order and the active window

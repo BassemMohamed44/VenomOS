@@ -40,20 +40,20 @@ The status below reflects the code in the repository. Architecture details are i
 - **Mouse events (Stage 14.3)**: PS/2 IRQ 12 enqueues `EVENT_MOVE` / `EVENT_BUTTON_DOWN` / `EVENT_BUTTON_UP` into a 64-entry ring buffer; `handle_irq()` assembles 3-byte packets across interrupts and decodes 9-bit deltas; new `mouse_poll` syscall (34) dequeues a 20-byte `mouse::Event` (validated user pointer, returns 1/0/-1); standard i8042 port-2 initialization sequence (config IRQ bit + mouse `0xF6`/`0xF4` with ACK, stale-byte drain); PIC masks fixed (`0xF8`/`0xEF`) so master IRQ2 cascade and IRQ12 actually reach the CPU; old `mouse_get`/`mouse_cursor` kept; `tests/ring3_mouse_event_test.py` drives QEMU HMP `mouse_move`/`mouse_button` and checks the syscall end to end
 - **Window management (Stage 14.4)**: `kernel/window.*` keeps a fixed pool of 8 windows (ids 1–8, BSS) with x/y/w/h and one active id; new syscalls `win_create` (35), `win_move` (36), `win_close` (37), `win_active` (38), `win_get_active` (39) and `win_info` (40); geometry validation, position clamping to the 1024×768 screen, automatic activation of new windows, highest-remaining-id fallback when the active window closes, validated 24-byte `window::Info` copy via `usercopy`; `tests/ring3_window_test.py` exercises all six syscalls end to end
 - **Window compositor (Stage 14.5)**: `window::compose()` renders the desktop and all windows in VBE graphics mode; inactive windows in ascending id order, active window last (focus = Z-order top); 1px borders, 16px title bars (`Window N`), distinct active/inactive colors; recomposition on `create`/`move`/`close`/`active` and on the `gfx` command; mouse cursor rescheduled after present; `tests/window_compositor_test.py` checks initial scene and live recomposition via framebuffer pixels
+- **GUI toolkit (Stage 15)**: `kernel/widget.*` adds a fixed 16-widget pool (ids 1–16) attached to windows in client-relative coordinates; label and button creation/update/close through syscalls 41–43 (`widget_create` with a 48-byte `widget::Spec`, `widget_set_text`, `widget_close`), compositor-integrated drawing and live recomposition; syscall 44 (`gui_poll`) drains `mouse::poll_event()`, resolves the topmost window (active first), tracks button pressed state and returns 20-byte click events (`widget::Event`) when the same widget is under the pointer at release; window/widget close clears pending press state; `tests/ring3_widget_test.py` covers creation/validation/rendering/live updates and `tests/ring3_gui_event_test.py` covers overlapping-window click targeting and pressed/unpressed feedback
 - Interactive shell, including `ps`, `wait`, `sleep`, `run`, `meminfo`, `memtest`
 - Snake game (bonus)
 - Boot-time self-tests (paging, usercopy, task lifecycle, synchronization primitives, ring 3, ELF loader, filesystem)
 
 ## In Progress
 
-- None; the next planned stage is **Stage 15 — GUI toolkit**.
+- None; the next planned stage is **Stage 16 — First GUI app**.
 
 ## Planned
 
-**Graphics and input (strict order, stages 15–16)**
+**Graphics and input**
 
-- **Stage 15 — GUI toolkit**: widget layer (button, label, event loop) over stages 13–14.
-- **Stage 16 — First GUI app**: a small in-GUI program proving the whole stack end to end.
+- **Stage 16 — First GUI app**: a small in-GUI program proving the whole stack end to end (windows, widgets, click events and live redraw).
 
 **Processes and syscalls**
 

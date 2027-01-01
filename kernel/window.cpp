@@ -2,6 +2,7 @@
 
 #include "fb.hpp"
 #include "mouse.hpp"
+#include "widget.hpp"
 
 namespace window {
 
@@ -42,6 +43,20 @@ void clamp_into(Slot& slot) {
     else if (slot.y > max_y) slot.y = max_y;
 }
 
+bool slot_client_rect(const Slot& slot, int32_t& x, int32_t& y,
+                      uint32_t& w, uint32_t& h) {
+    if (slot.w < 2 || slot.h < 2) return false;
+    uint32_t title_h = slot.h - 2;
+    if (title_h > TITLE_HEIGHT) title_h = TITLE_HEIGHT;
+    const uint32_t used_h = 2 + title_h;
+    if (slot.h <= used_h) return false;
+    w = slot.w - 2;
+    h = slot.h - used_h;
+    x = slot.x + 1;
+    y = slot.y + 1 + static_cast<int32_t>(title_h);
+    return w != 0 && h != 0;
+}
+
 void draw_window(int32_t id, const Slot& slot, bool is_active) {
     const uint32_t x = static_cast<uint32_t>(slot.x);
     const uint32_t y = static_cast<uint32_t>(slot.y);
@@ -64,10 +79,18 @@ void draw_window(int32_t id, const Slot& slot, bool is_active) {
     fb::fill_rect(x, y + 1, 1, h - 2, border);
     fb::fill_rect(x + w - 1, y + 1, 1, h - 2, border);
 
-    if (title_h < 8 || title_w < 72) return;
-    char label[9] = {'W', 'i', 'n', 'd', 'o', 'w', ' ',
-                     static_cast<char>('0' + id), '\0'};
-    fb::draw_text(x + 5, y + 1 + (title_h - 8) / 2, label, text);
+    if (title_h >= 8 && title_w >= 72) {
+        char label[9] = {'W', 'i', 'n', 'd', 'o', 'w', ' ',
+                         static_cast<char>('0' + id), '\0'};
+        fb::draw_text(x + 5, y + 1 + (title_h - 8) / 2, label, text);
+    }
+
+    int32_t client_x = 0;
+    int32_t client_y = 0;
+    uint32_t client_w = 0;
+    uint32_t client_h = 0;
+    if (slot_client_rect(slot, client_x, client_y, client_w, client_h))
+        widget::draw(id, client_x, client_y, text);
 }
 
 }  // namespace
@@ -102,6 +125,7 @@ bool move(int32_t id, int32_t x, int32_t y) {
 
 bool close(int32_t id) {
     if (!valid(id)) return false;
+    widget::close_window(id);
     slots[id - 1].w = 0;
     if (g_active == id) {
         g_active = 0;
@@ -124,6 +148,11 @@ bool set_active(int32_t id) {
 }
 
 int32_t active() { return g_active; }
+
+bool client_rect(int32_t id, int32_t* x, int32_t* y, uint32_t* w, uint32_t* h) {
+    if (!valid(id) || !x || !y || !w || !h) return false;
+    return slot_client_rect(slots[id - 1], *x, *y, *w, *h);
+}
 
 bool info(int32_t id, Info* out) {
     if (!out || !valid(id)) return false;

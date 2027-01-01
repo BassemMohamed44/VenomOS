@@ -39,6 +39,8 @@ improvements: 3 MiB off-screen back buffer, `present`/`present_rect`
 partial flushes, `draw_line`/`draw_rect` primitives, direct-write
 fallback), Phase Q (Stage 14.3 mouse events: 64-entry IRQ event queue
 and `mouse_poll` syscall, standard i8042 port-2 initialization),
+Phase R (Stage 14.4 window management: fixed 8-window metadata pool with
+create/move/close/active/info syscalls 35–40),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1460,6 +1462,37 @@ ring 3 through two syscalls.
   buffers them.
 - Kernel size: `kernel_raw.bin` is 118,968 bytes (limit 122,880; same
   raw size as Stage 14.2).
+
+## Phase R — Window management (Stage 14.4)
+
+- `kernel/window.hpp` / `kernel/window.cpp`: fixed pool `MAX_WINDOWS = 8`
+  (BSS, slots 1..8; 0 means none), `window::Info` fixed 24-byte ABI
+  (`id, x, y, w, h, active`), `create`, `move`, `close`, `set_active`,
+  `active` and `info`. Creation requires `fb::ready()`, non-zero fitting
+  geometry, clamps the position into the framebuffer, and auto-activates
+  the new window. `move` clamps the position. Closing the active window
+  falls back to the highest remaining id (0 if none). Closed slots are
+  reused inside the pool.
+- `kernel/interrupts.cpp`: syscalls 35..40: `SYS_WIN_CREATE` (35),
+  `SYS_WIN_MOVE` (36), `SYS_WIN_CLOSE` (37), `SYS_WIN_ACTIVE` (38),
+  `SYS_WIN_GET_ACTIVE` (39), `SYS_WIN_INFO` (40). `win_info` validates
+  the 24-byte user destination with `usercopy::validate_user_range` and
+  copies the record with `copy_to_user`.
+- No drawing, Z-order or shell command yet (deferred to Stage 14.5).
+- `tests/ring3_window_test.py`: injects a ring 3 program into
+  `hello.elf` and checks all six syscalls: invalid ids, geometry
+  rejection, clamping, pool full, slot reuse, active fallback, the
+  24-byte `Info` layout and pointer validation. The temporary build tree
+  keeps the PIE demo uninjected so the injected ET_EXEC blob fits in the
+  kernel `.rodata` page.
+- Other injection tests in `tests/ring3_*_test.py` zero the embedded
+  PIE demo blob (`demo_pie_hello_blob.asm`) in their temporary build
+  trees so their injected `hello.elf` programs also stay within the
+  kernel budget; PIE loading itself is still covered by
+  `tests/ring3_pie_test.py`.
+- Kernel size: `kernel_raw.bin` is 118,968 bytes (limit 122,880);
+  `.rodata` ends at `0x11c92c` and page-aligned `.data` starts at
+  `0x11d000`, so the window code fits in the existing raw image.
 
 ## Folder structure
 ```

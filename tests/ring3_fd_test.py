@@ -268,6 +268,19 @@ def run_case(work):
         source = f.read()
     with open(asm, "w", newline="") as f:
         f.write(source.replace("_start:", "_start:\n" + INJECTED, 1))
+    pie_asm = os.path.join(tree, "kernel", "demo_pie_hello_blob.asm")
+    with open(pie_asm, "w", newline="") as f:
+        f.write("\n".join([
+            "section .rodata",
+            "",
+            "global demo_pie_hello_start",
+            "global demo_pie_hello_end",
+            "",
+            "demo_pie_hello_start:",
+            "demo_pie_hello_end:",
+            "",
+            "section .note.GNU-stack noalloc noexec nowrite progbits",
+        ]))
     built = subprocess.run(["make", "-C", tree] + sys.argv[1:],
                            capture_output=True, text=True)
     if built.returncode != 0:

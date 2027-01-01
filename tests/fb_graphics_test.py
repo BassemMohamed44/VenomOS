@@ -92,7 +92,9 @@ def screendump(qemu, work):
     path = os.path.join(work, "screen.ppm")
     if os.path.exists(path):
         os.remove(path)
-    qemu.stdin.write(f"screendump {path}\n".encode())
+    # QEMU's HMP parser on Windows rejects drive-letter paths here; the
+    # monitor process runs with cwd=work, so use a relative filename.
+    qemu.stdin.write(b"screendump screen.ppm\n")
     qemu.stdin.flush()
     for _ in range(50):
         time.sleep(0.1)

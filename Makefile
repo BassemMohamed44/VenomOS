@@ -33,6 +33,7 @@ KERNEL_OBJS := \
 	$(BUILD_DIR)/fb_font.o \
 	$(BUILD_DIR)/keyboard.o \
 	$(BUILD_DIR)/mouse.o \
+	$(BUILD_DIR)/window.o \
 	$(BUILD_DIR)/interrupts.o \
 	$(BUILD_DIR)/interrupts_asm.o \
 	$(BUILD_DIR)/shell.o \
@@ -109,7 +110,10 @@ $(BUILD_DIR)/keyboard.o: $(KERNEL_DIR)/keyboard.cpp $(KERNEL_DIR)/keyboard.hpp $
 $(BUILD_DIR)/mouse.o: $(KERNEL_DIR)/mouse.cpp $(KERNEL_DIR)/mouse.hpp $(KERNEL_DIR)/fb.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/mouse.cpp -o $(BUILD_DIR)/mouse.o
 
-$(BUILD_DIR)/interrupts.o: $(KERNEL_DIR)/interrupts.cpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fd.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/mouse.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/syncobj.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/usercopy.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/window.o: $(KERNEL_DIR)/window.cpp $(KERNEL_DIR)/window.hpp $(KERNEL_DIR)/fb.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/window.cpp -o $(BUILD_DIR)/window.o
+
+$(BUILD_DIR)/interrupts.o: $(KERNEL_DIR)/interrupts.cpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fd.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/mouse.hpp $(KERNEL_DIR)/window.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/syncobj.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/usercopy.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/interrupts.cpp -o $(BUILD_DIR)/interrupts.o
 
 $(BUILD_DIR)/interrupts_asm.o: $(KERNEL_DIR)/interrupts.asm | $(BUILD_DIR)

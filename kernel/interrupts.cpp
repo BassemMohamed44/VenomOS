@@ -14,6 +14,7 @@
 #include "task.hpp"
 #include "usercopy.hpp"
 #include "vga.hpp"
+#include "window.hpp"
 
 extern "C" void* isr_stub_table[];
 
@@ -79,6 +80,12 @@ constexpr uint64_t SYS_MOUSE_GET = 32; // (user uint8_t* buttons_out,
 constexpr uint64_t SYS_MOUSE_CURSOR = 33; // (visible) -> 0, or -1.
 constexpr uint64_t SYS_MOUSE_POLL = 34;   // (user mouse::Event* out) -> 1 event,
                                           // 0 queue empty, or -1 error.
+constexpr uint64_t SYS_WIN_CREATE = 35;   // (x, y, w, h=r10) -> window id, or -1.
+constexpr uint64_t SYS_WIN_MOVE = 36;     // (id, x, y) -> 0, or -1.
+constexpr uint64_t SYS_WIN_CLOSE = 37;    // (id) -> 0, or -1.
+constexpr uint64_t SYS_WIN_ACTIVE = 38;   // (id) -> 0, or -1.
+constexpr uint64_t SYS_WIN_GET_ACTIVE = 39;  // () -> active id, or 0.
+constexpr uint64_t SYS_WIN_INFO = 40;     // (id, user window::Info* out) -> 0, or -1.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -716,6 +723,48 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                 break;
             }
             frame->rax = 1;
+            break;
+        }
+        case SYS_WIN_CREATE: {
+            const int32_t id = window::create(static_cast<int32_t>(frame->rdi),
+                static_cast<int32_t>(frame->rsi),
+                static_cast<uint32_t>(frame->rdx),
+                static_cast<uint32_t>(frame->r10));
+            frame->rax = id > 0 ? static_cast<uint64_t>(id) : SYS_ERROR;
+            break;
+        }
+        case SYS_WIN_MOVE: {
+            frame->rax = window::move(static_cast<int32_t>(frame->rdi),
+                static_cast<int32_t>(frame->rsi),
+                static_cast<int32_t>(frame->rdx)) ? 0 : SYS_ERROR;
+            break;
+        }
+        case SYS_WIN_CLOSE: {
+            frame->rax = window::close(static_cast<int32_t>(frame->rdi)) ? 0 : SYS_ERROR;
+            break;
+        }
+        case SYS_WIN_ACTIVE: {
+            frame->rax = window::set_active(static_cast<int32_t>(frame->rdi)) ? 0 : SYS_ERROR;
+            break;
+        }
+        case SYS_WIN_GET_ACTIVE: {
+            frame->rax = static_cast<uint64_t>(window::active());
+            break;
+        }
+        case SYS_WIN_INFO: {
+            const uintptr_t info_ptr = static_cast<uintptr_t>(frame->rsi);
+            if (!usercopy::validate_user_range(info_ptr, sizeof(window::Info), true)) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            window::Info info = {};
+            if (!window::info(static_cast<int32_t>(frame->rdi), &info) ||
+                !usercopy::copy_to_user(reinterpret_cast<void*>(info_ptr),
+                    &info, sizeof(info))) {
+                frame->rax = SYS_ERROR;
+                break;
+            }
+            frame->rax = 0;
             break;
         }
         default:

@@ -368,11 +368,25 @@ def run_case(work):
         source = f.read()
     with open(asm, "w", newline="") as f:
         f.write(source.replace("_start:", "_start:\n" + INJECTED, 1))
-    # Keep the PIE demo uninjected in this temp tree so the injected ET_EXEC
-    # test program is embedded only once and stays inside the kernel budget.
+    # Keep the PIE demo uninjected and zero the embedded PIE blob in this
+    # temp tree so the injected ET_EXEC test program stays inside the kernel
+    # .rodata page (PIE loading itself is covered by ring3_pie_test.py).
     with open(os.path.join(tree, "kernel", "demo_pie_elf.asm"), "w",
               newline="") as f:
         f.write(source)
+    with open(os.path.join(tree, "kernel", "demo_pie_hello_blob.asm"), "w",
+              newline="") as f:
+        f.write("\n".join([
+            "section .rodata",
+            "",
+            "global demo_pie_hello_start",
+            "global demo_pie_hello_end",
+            "",
+            "demo_pie_hello_start:",
+            "demo_pie_hello_end:",
+            "",
+            "section .note.GNU-stack noalloc noexec nowrite progbits",
+        ]))
     mk_path = os.path.join(tree, "Makefile")
     with open(mk_path, newline="") as f:
         makefile = f.read()

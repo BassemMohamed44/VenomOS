@@ -110,7 +110,7 @@ $(BUILD_DIR)/keyboard.o: $(KERNEL_DIR)/keyboard.cpp $(KERNEL_DIR)/keyboard.hpp $
 $(BUILD_DIR)/mouse.o: $(KERNEL_DIR)/mouse.cpp $(KERNEL_DIR)/mouse.hpp $(KERNEL_DIR)/fb.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/mouse.cpp -o $(BUILD_DIR)/mouse.o
 
-$(BUILD_DIR)/window.o: $(KERNEL_DIR)/window.cpp $(KERNEL_DIR)/window.hpp $(KERNEL_DIR)/fb.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/window.o: $(KERNEL_DIR)/window.cpp $(KERNEL_DIR)/window.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/mouse.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/window.cpp -o $(BUILD_DIR)/window.o
 
 $(BUILD_DIR)/interrupts.o: $(KERNEL_DIR)/interrupts.cpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fd.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/mouse.hpp $(KERNEL_DIR)/window.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/syncobj.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/usercopy.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
@@ -119,7 +119,7 @@ $(BUILD_DIR)/interrupts.o: $(KERNEL_DIR)/interrupts.cpp $(KERNEL_DIR)/interrupts
 $(BUILD_DIR)/interrupts_asm.o: $(KERNEL_DIR)/interrupts.asm | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/interrupts.asm -o $(BUILD_DIR)/interrupts_asm.o
 
-$(BUILD_DIR)/shell.o: $(KERNEL_DIR)/shell.cpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/snake.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/shell.o: $(KERNEL_DIR)/shell.cpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/snake.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/window.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/shell.cpp -o $(BUILD_DIR)/shell.o
 
 $(BUILD_DIR)/snake.o: $(KERNEL_DIR)/snake.cpp $(KERNEL_DIR)/snake.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/vga.hpp | $(BUILD_DIR)

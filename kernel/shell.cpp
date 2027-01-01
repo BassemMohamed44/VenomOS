@@ -12,6 +12,7 @@
 #include "sync.hpp"
 #include "task.hpp"
 #include "vga.hpp"
+#include "window.hpp"
 #include "../include/version.hpp"
 
 namespace {
@@ -170,7 +171,11 @@ void execute() {
         } else {
             vga::print("Switching to VBE graphics mode (1024x768x32)...\n");
             if (fb::enter_graphics_mode()) {
-                mouse::mode_changed();
+                if (window::active() != 0) {
+                    window::compose();
+                } else {
+                    mouse::mode_changed();
+                }
             } else {
                 vga::set_color(vga::Color::LightRed, vga::Color::Black);
                 vga::print("VBE graphics mode unavailable - staying in VGA text mode.\n");

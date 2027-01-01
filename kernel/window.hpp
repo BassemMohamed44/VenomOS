@@ -2,10 +2,10 @@
 
 #include "../include/stdint.hpp"
 
-// Stage 14.4: window management (metadata only; drawing and Z-order come
-// with the Stage 14.5 compositor). Fixed pool of MAX_WINDOWS windows with
-// slots 1..MAX_WINDOWS (0 means no window). Positions are clamped so the
-// whole window stays inside the framebuffer.
+// Stage 14.4/14.5: window management and compositor. Fixed pool of
+// MAX_WINDOWS windows with slots 1..MAX_WINDOWS (0 means no window).
+// Positions are clamped so the whole window stays inside the framebuffer.
+// Windows are metadata only until the compositor draws them in graphics mode.
 namespace window {
 
 constexpr uint32_t MAX_WINDOWS = 8;
@@ -30,5 +30,11 @@ bool close(int32_t id);
 bool set_active(int32_t id);
 int32_t active();  // 0 when no window exists
 bool info(int32_t id, Info* out);
+
+// Stage 14.5 compositor: redraw the desktop and all windows into the
+// framebuffer back buffer, then present it. No-op outside graphics mode.
+// Inactive windows are drawn in ascending id order and the active window
+// last (focus is top of the Z-order).
+void compose();
 
 }  // namespace window

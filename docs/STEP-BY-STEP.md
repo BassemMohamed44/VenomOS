@@ -40,7 +40,9 @@ partial flushes, `draw_line`/`draw_rect` primitives, direct-write
 fallback), Phase Q (Stage 14.3 mouse events: 64-entry IRQ event queue
 and `mouse_poll` syscall, standard i8042 port-2 initialization),
 Phase R (Stage 14.4 window management: fixed 8-window metadata pool with
-create/move/close/active/info syscalls 35–40),
+create/move/close/active/info syscalls 35–40), Phase S (Stage 14.5 window
+compositor: desktop/window redraw with borders, title bars and active-window
+Z-order in graphics mode),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1483,16 +1485,43 @@ ring 3 through two syscalls.
   `hello.elf` and checks all six syscalls: invalid ids, geometry
   rejection, clamping, pool full, slot reuse, active fallback, the
   24-byte `Info` layout and pointer validation. The temporary build tree
-  keeps the PIE demo uninjected so the injected ET_EXEC blob fits in the
+  keeps the PIE demo uninjected and zeroes the embedded PIE demo blob
+  (`demo_pie_hello_blob.asm`) so the injected ET_EXEC blob fits in the
   kernel `.rodata` page.
-- Other injection tests in `tests/ring3_*_test.py` zero the embedded
+- Other injection tests in `tests/ring3_*_test.py` also zero the embedded
   PIE demo blob (`demo_pie_hello_blob.asm`) in their temporary build
-  trees so their injected `hello.elf` programs also stay within the
-  kernel budget; PIE loading itself is still covered by
+  trees so their injected `hello.elf` programs stay within the kernel
+  budget; PIE loading itself is still covered by
   `tests/ring3_pie_test.py`.
 - Kernel size: `kernel_raw.bin` is 118,968 bytes (limit 122,880);
   `.rodata` ends at `0x11c92c` and page-aligned `.data` starts at
   `0x11d000`, so the window code fits in the existing raw image.
+
+## Phase S — Window compositor (Stage 14.5)
+
+- `kernel/window.hpp` / `kernel/window.cpp`: new `window::compose()` (no-op
+  unless the framebuffer is ready and in VBE graphics mode) and internal
+  `draw_window()`. `compose()` fills the desktop (`0x00102040`), draws
+  inactive windows in ascending id order, draws the active window last so
+  focus is the top of the Z-order, calls `fb::present()`, then marks the
+  mouse state dirty with `mouse::mode_changed()` so the timer ISR repaints
+  the cursor above the new frame.
+- Each window is filled with its body color and, when at least 2×2, gets a
+  1px border and a clipped 16px title bar labeled `Window N` (text drawn
+  when the title area is at least 72px wide). Active and inactive windows
+  use distinct border, title, body and text colors.
+- Successful `create`, `move`, `close` and `set_active` calls recompose;
+  `kernel/shell.cpp` `gfx` calls `compose()` when a window exists, otherwise
+  keeps the Stage 14.1 welcome screen. No new syscalls; the six `win_*`
+  syscalls are unchanged, and window metadata still works without drawing in
+  VGA text mode.
+- `tests/window_compositor_test.py`: injects a ring 3 program that hides
+  the cursor, creates two overlapping windows and makes window 1 active,
+  then verifies (via framebuffer physical memory) that nothing was drawn in
+  text mode, that the active window covers the inactive one, the palette
+  and active title text, and a second run of the program exercises live
+  recomposition after `move`, `active` and `close` in graphics mode.
+- Kernel size: `kernel_raw.bin` is still 118,968 bytes (limit 122,880).
 
 ## Folder structure
 ```

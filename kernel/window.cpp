@@ -1,10 +1,22 @@
 #include "window.hpp"
 
 #include "fb.hpp"
+#include "mouse.hpp"
 
 namespace window {
 
 namespace {
+
+constexpr uint32_t DESKTOP_COLOR = 0x00102040u;
+constexpr uint32_t ACTIVE_BODY = 0x001E3A5Fu;
+constexpr uint32_t INACTIVE_BODY = 0x00151F2Eu;
+constexpr uint32_t ACTIVE_TITLE = 0x002D6FB7u;
+constexpr uint32_t INACTIVE_TITLE = 0x00343B48u;
+constexpr uint32_t ACTIVE_BORDER = 0x00FFFFFFu;
+constexpr uint32_t INACTIVE_BORDER = 0x007A8494u;
+constexpr uint32_t ACTIVE_TEXT = 0x00FFFFFFu;
+constexpr uint32_t INACTIVE_TEXT = 0x00C8D0DCu;
+constexpr uint32_t TITLE_HEIGHT = 16;
 
 struct Slot {
     int32_t x;
@@ -30,6 +42,34 @@ void clamp_into(Slot& slot) {
     else if (slot.y > max_y) slot.y = max_y;
 }
 
+void draw_window(int32_t id, const Slot& slot, bool is_active) {
+    const uint32_t x = static_cast<uint32_t>(slot.x);
+    const uint32_t y = static_cast<uint32_t>(slot.y);
+    const uint32_t w = slot.w;
+    const uint32_t h = slot.h;
+    const uint32_t body = is_active ? ACTIVE_BODY : INACTIVE_BODY;
+    const uint32_t title = is_active ? ACTIVE_TITLE : INACTIVE_TITLE;
+    const uint32_t border = is_active ? ACTIVE_BORDER : INACTIVE_BORDER;
+    const uint32_t text = is_active ? ACTIVE_TEXT : INACTIVE_TEXT;
+
+    fb::fill_rect(x, y, w, h, body);
+    if (w < 2 || h < 2) return;
+
+    uint32_t title_h = h - 2;
+    if (title_h > TITLE_HEIGHT) title_h = TITLE_HEIGHT;
+    const uint32_t title_w = w - 2;
+    fb::fill_rect(x + 1, y + 1, title_w, title_h, title);
+    fb::fill_rect(x, y, w, 1, border);
+    fb::fill_rect(x, y + h - 1, w, 1, border);
+    fb::fill_rect(x, y + 1, 1, h - 2, border);
+    fb::fill_rect(x + w - 1, y + 1, 1, h - 2, border);
+
+    if (title_h < 8 || title_w < 72) return;
+    char label[9] = {'W', 'i', 'n', 'd', 'o', 'w', ' ',
+                     static_cast<char>('0' + id), '\0'};
+    fb::draw_text(x + 5, y + 1 + (title_h - 8) / 2, label, text);
+}
+
 }  // namespace
 
 int32_t create(int32_t x, int32_t y, uint32_t w, uint32_t h) {
@@ -44,6 +84,7 @@ int32_t create(int32_t x, int32_t y, uint32_t w, uint32_t h) {
         slot.y = y;
         clamp_into(slot);
         g_active = static_cast<int32_t>(i + 1);
+        compose();
         return g_active;
     }
     return -1;
@@ -55,6 +96,7 @@ bool move(int32_t id, int32_t x, int32_t y) {
     slot.x = x;
     slot.y = y;
     clamp_into(slot);
+    compose();
     return true;
 }
 
@@ -70,12 +112,14 @@ bool close(int32_t id) {
             }
         }
     }
+    compose();
     return true;
 }
 
 bool set_active(int32_t id) {
     if (!valid(id)) return false;
     g_active = id;
+    compose();
     return true;
 }
 
@@ -91,6 +135,18 @@ bool info(int32_t id, Info* out) {
     out->h = slot.h;
     out->active = (g_active == id) ? 1u : 0u;
     return true;
+}
+
+void compose() {
+    if (!fb::ready() || !fb::graphics_mode()) return;
+    fb::fill_rect(0, 0, fb::width(), fb::height(), DESKTOP_COLOR);
+    for (int32_t i = 1; i <= static_cast<int32_t>(MAX_WINDOWS); ++i) {
+        if (i == g_active || !valid(i)) continue;
+        draw_window(i, slots[i - 1], false);
+    }
+    if (valid(g_active)) draw_window(g_active, slots[g_active - 1], true);
+    fb::present();
+    if (mouse::ready()) mouse::mode_changed();
 }
 
 }  // namespace window

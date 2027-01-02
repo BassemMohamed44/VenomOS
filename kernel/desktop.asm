@@ -11,6 +11,13 @@
 ;   - clicking an app button spawns it via SYS_SPAWN (9); if the spawn fails
 ;     the clicked button's text becomes "Failed" and the shell keeps running.
 ;
+; Stage 17.3 window management: the kernel gives every window a close button
+; and title-bar dragging (handled in the shared GUI event pump), so the shell
+; marks its taskbar fixed via SYS_WIN_SET_FLAGS (45) to keep it docked and
+; without a close button, and while idle it checks whether the launcher
+; window still exists (SYS_WIN_INFO, 40) so a user-closed launcher can be
+; reopened with "Launcher".
+;
 ; The shell stays alive the whole time (it is its own task); other apps run
 ; as separate ring 3 tasks under the same scheduler.
 ;
@@ -51,6 +58,14 @@ _start:
     jle .fail
     mov r15d, eax
     xor r10d, r10d        ; r10d was just the height arg; reset to "no launcher"
+
+    ; Dock the taskbar: fixed = no title-bar dragging and no close button.
+    mov edi, r15d
+    mov esi, 1
+    mov eax, 45
+    int 0x80
+    test rax, rax
+    jnz .fail
 
     ; Taskbar identity label "VenomOS" (client 8,10; 100x16).
     lea r12, [rel spec_venom]
@@ -162,6 +177,18 @@ _start:
     jmp .loop
 
 .idle:
+    ; If the launcher window was closed by the user (title-bar close button),
+    ; forget it so "Launcher" can open a fresh one.
+    test r10d, r10d
+    jz .idle_sleep
+    mov edi, r10d
+    lea rsi, [rbp-128]           ; 24-byte window::Info scratch
+    mov eax, 40
+    int 0x80
+    test rax, rax
+    jz .idle_sleep
+    xor r10d, r10d
+.idle_sleep:
     mov edi, 1
     mov eax, 2
     int 0x80

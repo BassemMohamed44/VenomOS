@@ -50,6 +50,9 @@ Phase V (Stage 17.1 desktop startup: `boot.cfg` boot mode, automatic GUI
 mode with `gui.elf` launch and CLI fallback),
 Phase W (Stage 17.2 desktop shell: ring 3 `desktop.elf` with taskbar,
 launcher window and app spawning),
+Phase X (Stage 17.3 window management: interactive title-bar dragging,
+close button, `win_set_flags` syscall 45 fixed windows, fixed taskbar and
+launcher recovery),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1667,6 +1670,38 @@ ring 3 through two syscalls.
    launching `gui.elf` shows its window while the shell's taskbar stays on
    screen, that a `missing.elf` launch marks the button `Failed` without
    killing the shell, and the `-vga cirrus` graphics-failure fallback.
+
+## Phase X — Window management (Stage 17.3)
+
+- `kernel/window.hpp` / `kernel/window.cpp`: interactive chrome shared by
+  every GUI task. Regular windows with a large enough title bar draw a
+  12×12 close button (`X`, pressed fill) at the right end; clicking its title
+  bar outside the close box activates and starts a live drag (clamped to the
+  screen); releasing over the same close box closes the window, and a
+  missing button release cancels the interaction. Each slot gains `flags`
+  (`FLAG_FIXED = 1` disables drag and hides the close button, reset on
+  create/close); new API: `set_flags()`, `topmost()` and
+  `chrome_down()`/`chrome_move()`/`chrome_up()`. Closing a window frees its
+  metadata and widgets but does not notify or terminate its owning process.
+- `kernel/widget.cpp`: `poll()` passes `EVENT_MOVE` to `chrome_move()` and
+  routes left-button down/up through `chrome_down()`/`chrome_up()` before
+  widget handling, so chrome works regardless of which task polls `gui_poll`
+  (44); uses `window::topmost()` for hit-testing.
+- `kernel/interrupts.cpp`: `SYS_WIN_SET_FLAGS = 45` (`rdi` = id, `rsi` =
+  flags) → `0` or `-1` for an unknown id.
+- `kernel/desktop.asm`: marks the taskbar fixed via syscall 45 right after
+  creating it, and its idle loop checks `SYS_WIN_INFO` (40) for the launcher
+  window id so a user-closed launcher can be reopened by `Launcher`.
+- Read-only syscall self-test (`tests/ring3_window_test.py`) covers syscall
+  45 (unknown id `-1`; valid id accepts `FLAG_FIXED`/`0`).
+- `tests/desktop_window_test.py`: end-to-end checks that the taskbar has no
+  close button and cannot be dragged, the launcher close button renders and
+  closes (with pressed feedback), dragging the launcher moves it live,
+  closing makes the taskbar active and `Launcher` reopens the launcher at
+  its original position, and closing the spawned `gui.elf` window via its
+  close button leaves the shell running.
+- Kernel size: `kernel_raw.bin` is 114,880 bytes (limit 122,880; previously
+  110,784 before Stage 17.3).
 
 ## Mouse Y-axis fix (Issue #109)
 

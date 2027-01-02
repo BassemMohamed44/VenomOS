@@ -15,7 +15,7 @@ STAGE1_BIN := $(BUILD_DIR)/stage1.bin
 STAGE2_BIN := $(BUILD_DIR)/stage2.bin
 IMAGE      := $(BUILD_DIR)/venomos.img
 
-QEMU       := qemu-system-x86_64
+QEMU       ?= qemu-system-x86_64
 
 CXXFLAGS := -ffreestanding -fno-exceptions -fno-rtti \
             -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \

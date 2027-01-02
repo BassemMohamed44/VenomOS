@@ -53,21 +53,8 @@ void draw_text_clipped(uint32_t x, uint32_t y, const char* src,
     fb::draw_text(x, y, buf, color);
 }
 
-bool window_contains(int32_t id, int32_t px, int32_t py, window::Info* out) {
-    if (!window::info(id, out)) return false;
-    return px >= out->x && py >= out->y &&
-           px < out->x + static_cast<int32_t>(out->w) &&
-           py < out->y + static_cast<int32_t>(out->h);
-}
-
 int32_t topmost_window(int32_t px, int32_t py) {
-    window::Info info = {};
-    const int32_t active = window::active();
-    if (active != 0 && window_contains(active, px, py, &info)) return active;
-    for (int32_t id = static_cast<int32_t>(window::MAX_WINDOWS); id >= 1; --id) {
-        if (id != active && window_contains(id, px, py, &info)) return id;
-    }
-    return 0;
+    return window::topmost(px, py);
 }
 
 int32_t button_at(int32_t window_id, int32_t px, int32_t py) {
@@ -215,12 +202,21 @@ bool poll(Event* out) {
     out->type = 0;
     mouse::Event event = {};
     while (mouse::poll_event(&event)) {
-        if (event.type == mouse::EVENT_BUTTON_DOWN &&
-            event.button == mouse::BUTTON_LEFT) {
-            handle_down(event.x, event.y);
+        if (event.type == mouse::EVENT_MOVE) {
+            const bool left_down =
+                (event.buttons & mouse::BUTTON_LEFT) != 0;
+            window::chrome_move(event.x, event.y, left_down);
+        } else if (event.type == mouse::EVENT_BUTTON_DOWN &&
+                   event.button == mouse::BUTTON_LEFT) {
+            // Stage 17.3: title-bar drag / close button first; client widgets
+            // only see clicks that start in the client area.
+            if (!window::chrome_down(event.x, event.y))
+                handle_down(event.x, event.y);
         } else if (event.type == mouse::EVENT_BUTTON_UP &&
                    event.button == mouse::BUTTON_LEFT) {
-            if (handle_up(event.x, event.y, out)) return true;
+            if (!window::chrome_up(event.x, event.y)) {
+                if (handle_up(event.x, event.y, out)) return true;
+            }
         }
     }
     return false;

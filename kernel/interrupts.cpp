@@ -91,6 +91,7 @@ constexpr uint64_t SYS_WIDGET_CREATE = 41;  // (user widget::Spec*) -> id, or -1
 constexpr uint64_t SYS_WIDGET_SET_TEXT = 42; // (id, user string) -> 0, or -1.
 constexpr uint64_t SYS_WIDGET_CLOSE = 43;   // (id) -> 0, or -1.
 constexpr uint64_t SYS_GUI_POLL = 44;       // (user widget::Event* out) -> 1 event, 0 none, or -1.
+constexpr uint64_t SYS_WIN_SET_FLAGS = 45;  // (id, flags) -> 0, or -1. FLAG_FIXED = no drag/close.
 
 constexpr uint64_t SYS_WRITE_MAX_LENGTH = 1024ull * 1024ull;
 
@@ -836,6 +837,11 @@ void handle_syscall(interrupts::InterruptFrame* frame) {
                 break;
             }
             frame->rax = 1;
+            break;
+        }
+        case SYS_WIN_SET_FLAGS: {
+            frame->rax = window::set_flags(static_cast<int32_t>(frame->rdi),
+                static_cast<uint32_t>(frame->rsi)) ? 0 : SYS_ERROR;
             break;
         }
         default:

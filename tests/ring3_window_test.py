@@ -2,8 +2,10 @@
 """Boot VenomOS in QEMU and exercise the Stage 14.4 window manager.
 
 An injected ring 3 program calls syscalls 35-40 (win_create, win_move,
-win_close, win_active, win_get_active, win_info) and checks:
+win_close, win_active, win_get_active, win_info) and 45 (win_set_flags) and
+checks:
   - initial state has no active window and invalid ids fail,
+  - win_set_flags accepts a valid id and rejects an unknown one,
   - zero-width and oversized-height geometry is rejected,
   - create assigns ids 1..8, sets the new window active and clamps position,
   - the 24-byte info layout and active flag are correct,
@@ -67,6 +69,28 @@ INJECTED = """
     int 0x80
     cmp rax, 1
     jne .f
+
+    ; Stage 17.3: win_set_flags(45) accepts a known window and rejects an
+    ; unknown id; flags 0 clears the fixed flag again.
+    mov edi, 9
+    mov esi, 1
+    mov eax, 45
+    int 0x80
+    cmp rax, -1
+    jne .f
+    mov edi, 1
+    mov esi, 1
+    mov eax, 45
+    int 0x80
+    test rax, rax
+    jnz .f
+    mov edi, 1
+    xor esi, esi
+    mov eax, 45
+    int 0x80
+    test rax, rax
+    jnz .f
+
     mov eax, 39
     int 0x80
     cmp rax, 1

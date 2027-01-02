@@ -46,6 +46,10 @@ Z-order in graphics mode), Phase T (Stage 15 GUI toolkit: 16-widget pool,
 labels and buttons, widget syscalls 41–43, `gui_poll` click event loop),
 Phase U (Stage 16 first GUI app: static PIE `gui.elf` staged in VenomFS with
 a window, live counter label, buttons and a `gui_poll` event loop),
+Phase V (Stage 17.1 desktop startup: `boot.cfg` boot mode, automatic GUI
+mode with `gui.elf` launch and CLI fallback),
+Phase W (Stage 17.2 desktop shell: ring 3 `desktop.elf` with taskbar,
+launcher window and app spawning),
 syscall pointer validation (`usercopy`), and NX enforcement for ELF
 segments**. Plus a
 bonus Snake game built on top of the interrupt/keyboard/VGA stack.
@@ -1602,6 +1606,68 @@ ring 3 through two syscalls.
 - Kernel size: `kernel_raw.bin` is still 118,968 bytes (limit 122,880);
   `.rodata` ends 224 bytes before the page-aligned `.data` boundary.
 
+## Phase V — Desktop startup (Stage 17.1)
+
+- `kernel/desktop.cpp/.hpp`: boot-mode selection. The first token of the
+  VenomFS `boot.cfg` file selects the mode; only `gui` (case-insensitive,
+  followed by whitespace or end of file) selects GUI mode. A missing
+  `boot.cfg`, an unreadable file, an empty file or any other token keeps
+  the default CLI mode.
+- `kernel_main()` calls `desktop::startup()` right before `shell::init()`.
+  In GUI mode the kernel requires the mapped framebuffer and the seeded
+  `gui.elf`, calls `fb::enter_graphics_mode()` (one-way VBE DISPI switch;
+  unavailable adapters fail cleanly), then launches `gui.elf` with
+  `process::run()` so the app runs as a normal ring 3 child while the
+  kernel loop, shell and multitasking continue.
+- Any failure (framebuffer unavailable, `gui.elf` missing, VBE mode switch
+  failed, launch failed) prints a message on the VGA text console and the
+  system stays in CLI mode, so CLI recovery is always available.
+- `Makefile`: `kernel/desktop.o` is built with `-Os`; `kernel.cpp` is
+  now also compiled with `-Os` (it previously had no `-Os` flag) to keep
+  the kernel inside the 122,880-byte budget once the desktop code was
+  added.
+- `tests/desktop_startup_test.py`: default CLI boot (no `boot.cfg`), CLI
+  persistence via `write boot.cfg cli`, persistence of `write boot.cfg gui`
+  plus reboot -> automatic graphics switch, automatic `gui.elf` launch with
+  interactive window/counter/Quit checks, and the `-vga cirrus` graphics
+  failure with the CLI shell still working.
+
+## Phase W — Desktop Shell (Stage 17.2)
+
+- `kernel/desktop.asm`: the desktop shell, a hand-written ring 3 program
+   linked as a stripped static PIE (no `.data`/`.bss`; all live state in
+   callee-saved registers and on the stack), built by the Makefile into
+   `build/desktop.elf` and embedded into the kernel via
+   `kernel/desktop_blob.asm`. At boot `kernel_main()` seeds it into VenomFS
+   as `desktop.elf` (alongside `gui.elf`).
+- It is launched by the `desktop` token in `boot.cfg`: the kernel enters VBE
+   1024×768×32 graphics (reusing the Stage 17.1 `desktop::startup()` path)
+   and runs `desktop.elf` with `process::run()`. The shell itself is a normal
+   ring 3 task, so it coexists with the shell loop and other apps under the
+   scheduler.
+- The shell uses only the Stage 14/15 GUI syscalls. It opens a thin bottom
+   taskbar window (1024×56) carrying a `VenomOS` label and a `Launcher`
+   button; the desktop background is the compositor's desktop fill (the
+   taskbar is thin so it does not cover it). Clicking `Launcher` opens one
+   launcher window (guarded so it cannot be opened twice, which would exhaust
+   the 8-window pool) with buttons for the apps the shell knows about
+   (`gui.elf`, `hello.elf`, and a deliberate `missing.elf`).
+- Clicking an app button calls the `spawn` syscall (9). On success the app
+   runs as its own ring 3 child; on failure the clicked button's caption is
+   set to `Failed` (via `widget_set_text`, 42) and the shell's `gui_poll`
+   (44) event loop keeps running. The shell never exits while other apps are
+   running — process isolation is preserved because each app is a separate
+   task in its own address space.
+- `Makefile`: the `desktop.elf` / `desktop_app_blob.o` build targets, and
+   `-Os` on `task_stress.o`, `process.o` and `elf.o` keep the kernel inside
+   the 122,880-byte budget with the 1.8 KiB `desktop.elf` blob embedded
+   (the raw kernel measures 110,784 bytes after the change).
+- `tests/desktop_shell_test.py`: boots with `write boot.cfg desktop`, verifies
+   the taskbar (label + `Launcher`) and the launcher window render, that
+   launching `gui.elf` shows its window while the shell's taskbar stays on
+   screen, that a `missing.elf` launch marks the button `Failed` without
+   killing the shell, and the `-vga cirrus` graphics-failure fallback.
+
 ## Mouse Y-axis fix (Issue #109)
 
 - Root cause: PS/2 mouse packets encode signed Y deltas with positive
@@ -1632,6 +1698,7 @@ VenomOS/
 │   ├── kernel_entry.asm, kernel.cpp/.hpp, vga.cpp/.hpp,
 │   │   interrupts.asm/.cpp/.hpp, keyboard.cpp/.hpp, shell.cpp/.hpp,
 │   │   mouse.cpp/.hpp, window.cpp/.hpp, widget.cpp/.hpp,
+│   │   desktop.cpp/.hpp,
 │   │   snake.cpp/.hpp, pmm.cpp/.hpp, paging.cpp/.hpp, heap.cpp/.hpp,
 │   │   ring3.cpp/.hpp, usercopy.cpp/.hpp, user_program.asm,
 │   │   user_program_blob.asm, stack_overflow_program.asm,
@@ -1642,6 +1709,7 @@ VenomOS/
 │   │   process.cpp/.hpp, elf.cpp/.hpp, demo_elf.asm,
 │   │   demo_piething.asm, demo_hello_blob.asm,
 │   │   demo_pie_hello_blob.asm, gui_app.asm, gui_app_blob.asm,
+│   │   desktop.asm, desktop_blob.asm,
 │   │   user_link.ld, linker.ld
 ├── tools/        (host-side: mkvenomfs.py, mkvenomfs_test.py,
 │   │   mkfat32.py, fatroot/)

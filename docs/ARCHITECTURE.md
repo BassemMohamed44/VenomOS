@@ -43,7 +43,8 @@ The disk image is `stage1` (512 bytes) + `stage2` (exactly 3072 bytes) + the ker
 2. `pmm::init()`, kernel W^X protection and the paging self-test, then `fb::init()` maps the linear framebuffer from the `0x8F00` record, fills it with the background color, self-tests read-back and draws a smoke screen with the 8×8 bitmap font.
 3. Self-test for syscall pointer validation, `heap::init()`, `task::init()`, then self-tests for the syscall table, task lifecycle, synchronization primitives and ring 3 stack selection.
 4. `ata::init()`. If a drive is found, `fs::init()` mounts (or formats) VenomFS, `hello.elf`, `hellopie.elf` and the Stage 16 `gui.elf` are written to it, and the ELF loader and filesystem error-handling self-tests run.
-5. `shell::init()`, then the main loop (`hlt`, poll keyboard, `shell::tick()`, feed characters to the shell unless a ring 3 task is blocked reading the console).
+5. `desktop::startup()` reads the VenomFS `boot.cfg` file (default mode is CLI; the token `gui` selects GUI mode, the token `desktop` selects the Stage 17.2 Desktop Shell). In either graphical mode it requires the mapped framebuffer and the seeded app (`gui.elf` or `desktop.elf`), switches the display to VBE 1024×768×32 via `fb::enter_graphics_mode()`, and launches the app with `process::run()`; any failure (no framebuffer, app missing, DISPI unavailable, launch failure) prints a message and keeps the VGA text console active, so the CLI fallback always remains available.
+6. `shell::init()`, then the main loop (`hlt`, poll keyboard, `shell::tick()`, feed characters to the shell unless a ring 3 task is blocked reading the console).
 
 ## 2. Interrupts and Exceptions (`kernel/interrupts.*`)
 
@@ -203,6 +204,7 @@ Any failure frees what was allocated and reports a specific error message. `proc
 | Window manager | `window.*` | BSS pool of 8 windows (ids 1–8) with x, y, w, h and active tracking; create/move/clamp/close/active/info API backing syscalls 35–40; Stage 14.5 compositor draws desktop, window borders/title bars and stacks the active window last; calls `widget::draw()` for client widgets |
 | GUI toolkit | `widget.*` | BSS pool of 16 widgets (ids 1–16) attached to windows in client-relative coordinates; labels and buttons drawn by the compositor; Stage 15.2 event loop drains mouse events, updates focus/pressed state and emits click events through syscall 44 |
 | First GUI app | `gui_app.asm`, `gui_app_blob.asm` | Stripped static PIE embedded in the kernel and seeded as `gui.elf`; window with live counter label and `Click me`/`Quit` buttons driven by `gui_poll`, built by the Makefile into `build/gui.elf` |
+| Desktop Shell | `desktop.asm`, `desktop_blob.asm` | Stage 17.2: stripped static PIE embedded in the kernel and seeded as `desktop.elf`; launched by the `desktop` boot.cfg token. Runs a thin taskbar window (`VenomOS` label + `Launcher` button) and a launcher window with app buttons; app clicks use the `spawn` syscall (failed spawns mark the button `Failed`). Window/widget state on the user stack only |
 | Shell | `shell.*` | Command list in the [README](../README.md#shell-commands) |
 | Snake | `snake.*` | Runs inside the shell using the keyboard and VGA drivers |
 

@@ -30,6 +30,7 @@ KERNEL_OBJS := \
 	$(BUILD_DIR)/kernel.o \
 	$(BUILD_DIR)/vga.o \
 	$(BUILD_DIR)/fb.o \
+	$(BUILD_DIR)/desktop.o \
 	$(BUILD_DIR)/fb_font.o \
 	$(BUILD_DIR)/keyboard.o \
 	$(BUILD_DIR)/mouse.o \
@@ -49,6 +50,7 @@ KERNEL_OBJS := \
 	$(BUILD_DIR)/demo_hello_blob.o \
 	$(BUILD_DIR)/demo_pie_hello_blob.o \
 	$(BUILD_DIR)/gui_app_blob.o \
+	$(BUILD_DIR)/desktop_app_blob.o \
 	$(BUILD_DIR)/task.o \
 	$(BUILD_DIR)/sync.o \
 	$(BUILD_DIR)/fd.o \
@@ -94,8 +96,8 @@ $(STAGE2_BIN): $(STAGE2_SRC) $(BOOT_DIR)/print.asm $(BOOT_DIR)/a20.asm $(BOOT_DI
 $(BUILD_DIR)/kernel_entry.o: $(KERNEL_DIR)/kernel_entry.asm | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/kernel_entry.asm -o $(BUILD_DIR)/kernel_entry.o
 
-$(BUILD_DIR)/kernel.o: $(KERNEL_DIR)/kernel.cpp $(KERNEL_DIR)/kernel.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/ata.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/usercopy.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/mouse.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/kernel.cpp -o $(BUILD_DIR)/kernel.o
+$(BUILD_DIR)/kernel.o: $(KERNEL_DIR)/kernel.cpp $(KERNEL_DIR)/kernel.hpp $(KERNEL_DIR)/vga.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/desktop.hpp $(KERNEL_DIR)/keyboard.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/shell.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/sync.hpp $(KERNEL_DIR)/ata.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/usercopy.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/mouse.hpp $(INCLUDE_DIR)/version.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/kernel.cpp -o $(BUILD_DIR)/kernel.o
 
 $(BUILD_DIR)/vga.o: $(KERNEL_DIR)/vga.cpp $(KERNEL_DIR)/vga.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/vga.cpp -o $(BUILD_DIR)/vga.o
@@ -105,6 +107,9 @@ $(BUILD_DIR)/fb.o: $(KERNEL_DIR)/fb.cpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fb_fo
 
 $(BUILD_DIR)/fb_font.o: $(KERNEL_DIR)/fb_font.cpp $(KERNEL_DIR)/fb_font.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/fb_font.cpp -o $(BUILD_DIR)/fb_font.o
+
+$(BUILD_DIR)/desktop.o: $(KERNEL_DIR)/desktop.cpp $(KERNEL_DIR)/desktop.hpp $(KERNEL_DIR)/fb.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/mouse.hpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/vga.hpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/desktop.cpp -o $(BUILD_DIR)/desktop.o
 
 $(BUILD_DIR)/keyboard.o: $(KERNEL_DIR)/keyboard.cpp $(KERNEL_DIR)/keyboard.hpp $(INCLUDE_DIR)/io.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/keyboard.cpp -o $(BUILD_DIR)/keyboard.o
@@ -155,7 +160,7 @@ $(BUILD_DIR)/syncobj.o: $(KERNEL_DIR)/syncobj.cpp $(KERNEL_DIR)/syncobj.hpp $(KE
 	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/syncobj.cpp -o $(BUILD_DIR)/syncobj.o
 
 $(BUILD_DIR)/task_stress.o: $(KERNEL_DIR)/task_stress.cpp $(KERNEL_DIR)/task.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/interrupts.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/vga.hpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/task_stress.cpp -o $(BUILD_DIR)/task_stress.o
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/task_stress.cpp -o $(BUILD_DIR)/task_stress.o
 
 $(BUILD_DIR)/scheduler.o: $(KERNEL_DIR)/scheduler.cpp $(KERNEL_DIR)/scheduler.hpp $(KERNEL_DIR)/task.hpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/scheduler.cpp -o $(BUILD_DIR)/scheduler.o
@@ -191,7 +196,7 @@ $(BUILD_DIR)/stack_overflow_program_blob.o: $(KERNEL_DIR)/stack_overflow_program
 	$(ASM) -f elf64 $(KERNEL_DIR)/stack_overflow_program_blob.asm -o $(BUILD_DIR)/stack_overflow_program_blob.o
 
 $(BUILD_DIR)/process.o: $(KERNEL_DIR)/process.cpp $(KERNEL_DIR)/process.hpp $(KERNEL_DIR)/elf.hpp $(KERNEL_DIR)/fs.hpp $(KERNEL_DIR)/heap.hpp $(KERNEL_DIR)/paging.hpp $(KERNEL_DIR)/pmm.hpp $(KERNEL_DIR)/ring3.hpp $(KERNEL_DIR)/task.hpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c $(KERNEL_DIR)/process.cpp -o $(BUILD_DIR)/process.o
+	$(CXX) $(CXXFLAGS) -Os -c $(KERNEL_DIR)/process.cpp -o $(BUILD_DIR)/process.o
 
 $(BUILD_DIR)/demo_elf_obj.o: $(KERNEL_DIR)/demo_elf.asm | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/demo_elf.asm -o $(BUILD_DIR)/demo_elf_obj.o
@@ -221,6 +226,18 @@ $(BUILD_DIR)/gui.elf: $(BUILD_DIR)/gui_app_obj.o | $(BUILD_DIR)
 
 $(BUILD_DIR)/gui_app_blob.o: $(KERNEL_DIR)/gui_app_blob.asm $(BUILD_DIR)/gui.elf | $(BUILD_DIR)
 	$(ASM) -f elf64 $(KERNEL_DIR)/gui_app_blob.asm -o $(BUILD_DIR)/gui_app_blob.o
+
+# Stage 17.2: the Desktop Shell. A standalone static PIE ring 3 application
+# staged into VenomFS as desktop.elf and launched by the `desktop` boot.cfg
+# token (needs graphics mode, active via `gfx` or that token itself).
+$(BUILD_DIR)/desktop_app_obj.o: $(KERNEL_DIR)/desktop.asm | $(BUILD_DIR)
+	$(ASM) -f elf64 $(KERNEL_DIR)/desktop.asm -o $(BUILD_DIR)/desktop_app_obj.o
+
+$(BUILD_DIR)/desktop.elf: $(BUILD_DIR)/desktop_app_obj.o | $(BUILD_DIR)
+	$(LD) -m elf_x86_64 -pie -static --no-dynamic-linker -z noexecstack -s -o $(BUILD_DIR)/desktop.elf $(BUILD_DIR)/desktop_app_obj.o
+
+$(BUILD_DIR)/desktop_app_blob.o: $(KERNEL_DIR)/desktop_blob.asm $(BUILD_DIR)/desktop.elf | $(BUILD_DIR)
+	$(ASM) -f elf64 $(KERNEL_DIR)/desktop_blob.asm -o $(BUILD_DIR)/desktop_app_blob.o
 
 # A second static PIE used by the host-tooling tests: built from
 # demo_piething.asm, which is never embedded in the kernel.

@@ -16,12 +16,15 @@
 #include "usercopy.hpp"
 #include "vga.hpp"
 #include "fb.hpp"
+#include "desktop.hpp"
 #include "../include/version.hpp"
 
 extern "C" uint8_t demo_hello_start[];
 extern "C" uint8_t demo_hello_end[];
 extern "C" uint8_t gui_app_start[];
 extern "C" uint8_t gui_app_end[];
+extern "C" uint8_t desktop_app_start[];
+extern "C" uint8_t desktop_app_end[];
 extern "C" uint8_t demo_pie_hello_start[];
 extern "C" uint8_t demo_pie_hello_end[];
 
@@ -213,6 +216,12 @@ extern "C" void kernel_main()
             fs::write("gui.elf", gui_app_start, gui_app_size);
         }
 
+        // Stage 17.2: Desktop Shell (taskbar + launcher) as a user-mode ELF.
+        size_t desktop_app_size = static_cast<size_t>(desktop_app_end - desktop_app_start);
+        if (fs_ok) {
+            fs::write("desktop.elf", desktop_app_start, desktop_app_size);
+        }
+
         vga::print("ELF loader self-test: ");
         if (process::self_test()) {
             vga::set_color(vga::Color::LightGreen, vga::Color::Black);
@@ -237,6 +246,7 @@ extern "C" void kernel_main()
     }
     vga::print("\n");
 
+    desktop::startup();
     shell::init();
 
     while (true)

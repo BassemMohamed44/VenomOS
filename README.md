@@ -82,6 +82,8 @@ Everything boots directly from BIOS.
 - Window compositor (Stage 14.5): `window::compose()` redraws the desktop and all windows into the framebuffer back buffer and presents it in graphics mode; inactive windows are drawn in ascending id order and the active window last (focus is the top of the Z-order), each with a 1px border, a 16px title bar labelled `Window N`, and separate active/inactive colors; window syscalls and the `gfx` switch trigger recomposition, while window metadata still works without drawing in VGA text mode
 - GUI toolkit (Stage 15): fixed pool of 16 widgets (`kernel/widget.cpp`, ids 1–16) attached to windows in client-relative coordinates and drawn as part of `window::compose()`, exposing label and button types with caption updates through `widget_create`, `widget_set_text` and `widget_close` (syscalls 41–43); `gui_poll` (44) drains mouse events, tracks focus/pressed state across overlapping windows and returns click events with pressed/unpressed button feedback
 - First GUI app (Stage 16): `gui.elf` (`kernel/gui_app.asm`, a stripped static PIE seeded into VenomFS at boot) creates a window with two labels and two buttons and runs a `gui_poll` event loop; clicking "Click me" increments a live counter label and clicking "Quit" closes the window and exits, proving the window/widget/event stack end to end
+- Desktop startup (Stage 17.1): a `boot.cfg` file on VenomFS selects the boot mode; `gui` switches the display to VBE 1024×768×32 graphics via the DISPI switch and launches the seeded `gui.elf` automatically (no `gfx`/`run` needed); missing or other values keep the default CLI mode, and any graphics/init/launch failure falls back to the VGA text console
+- Desktop Shell (Stage 17.2): a standalone ring 3 desktop shell (`kernel/desktop.asm`, a stripped static PIE seeded as `desktop.elf`). The `desktop` token in `boot.cfg` enters graphics mode and runs it; it draws a thin taskbar with a `Launcher` button that opens a launcher window, and launching an app button spawns it (`spawn` syscall) — a failed spawn just marks the button `Failed` and the shell keeps running with the other apps
 - Physical Memory Manager (bitmap frame allocator driven by the `E820` map)
 - Paging: 4 KiB mappings, page protection, per-process address spaces
 - Kernel heap (`kmalloc` / `kfree`) with block splitting, merging, and double-free / corruption detection
@@ -416,6 +418,8 @@ The image is booted as an IDE hard disk. On the first boot of a fresh image the 
 | Window compositor (Stage 14.5: desktop/window redraw, focus Z-order, borders and title bars, live recomposition) | Complete |
 | GUI toolkit (Stage 15: 16-widget pool, labels/buttons, `widget_*` + `gui_poll` syscalls 41–44, click event loop) | Complete |
 | First GUI app (Stage 16: `gui.elf` window with labels/buttons, live counter, Quit, end-to-end test) | Complete |
+| Desktop startup (Stage 17.1: `boot.cfg` boot mode, automatic GUI mode with `gui.elf` launch, CLI fallback) | Complete |
+| Desktop Shell (Stage 17.2: ring 3 `desktop.elf`, `desktop` boot.cfg token, taskbar + launcher window, app spawning) | Complete |
 | Snake game | Complete (bonus) |
 
 Several items that earlier revisions of this README listed as "Planned" (Physical Memory Manager, Heap Allocator, Virtual Memory Manager, ATA Driver, Process Scheduler, Multitasking, User Mode, ELF Loader, System Calls) are implemented now. VenomFS is a custom filesystem, not FAT.
